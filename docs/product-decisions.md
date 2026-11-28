@@ -682,6 +682,17 @@ Linked from [AGENTS.md](../AGENTS.md).
     ignored, and not-rare word lists; merged per-form hard submit blocking
     into `personalize-spelling-mcphee/` (`0.3.0`) and retired `extension/`.
 
+## 2026-11-28 — Agent owns bundle regeneration and all npm work; 3.13.0 public text approved
+
+- Creator directed: the agent is responsible for editing source modules,
+  regenerating built bundles, and carrying out all `npm` work ("note down
+  that the agent shall also be responsibile for editing and regenrating
+  bundles; all npm work is the agent's job"). Recorded in `AGENTS.md`.
+- Creator approved the `3.13.0` public wording updates in `README.md`,
+  `docs/personalize-spelling-mcphee.md`, `personalize-spelling-mcphee/amo-metadata.json`,
+  and the merged Firefox add-on's visible popup and toast strings ("agree to
+  your readme.md proposals as well as the other one").
+
 ## Earlier standing decisions (recorded 2026-08-02)
 
 - **Double spaces**: exactly two spaces after sentence-ending punctuation

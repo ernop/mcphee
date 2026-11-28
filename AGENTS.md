@@ -132,6 +132,10 @@ Technical:
 
 ### General
 
+- Editing `src/`, regenerating `mcphee.js` (`npm run build`), rebuilding the
+  add-on (`./personalize-spelling-mcphee/build.sh`), and all `npm` work are
+  always the agent's responsibility, never left for the creator. (Creator
+  directive, 2026-11-28.)
 - Distribution is copy-the-folder; keep the folder self-contained. (Current
   practice, agent-maintained. The creator has expressed no opinion on
   distribution, so nothing here is doctrine — do not elaborate on it.)
