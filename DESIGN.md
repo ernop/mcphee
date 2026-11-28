@@ -134,7 +134,7 @@ Design decisions:
   5+-letter non-`ss` words) — good enough for detection; real stemming would
   add false pairs.
 
-## Firefox extension — personalized-spelling (v0.3.0, `personalize-spelling-mcphee/`)
+## Firefox extension — personalized-spelling (v0.4.0, `personalize-spelling-mcphee/`)
 
 One unified WebExtension replacing the older split between McPhee Guard
 (`extension/`, retired in 3.13.0) and `personalize-spelling-mcphee`. The
@@ -308,35 +308,74 @@ that scrolls: it focuses with `preventScroll`, selects the word, and
 refilled with plain text for that one measurement. Keeping the caret's
 row visible scrolls only the panel's own scroller, never the page.
 
-## Control-tap fixer (v3.10.0; hardened v3.13.0)
+## Control-tap fixer (v3.10.0; hardened v3.13.0; spelling-only boundary v3.14.0)
 
-A Control key tap with no other key applies `guessCorrection` to the
-nearest misspelled word at or behind the caret (one occurrence, undo-
-preserving). Left and right Control are the same gesture. Ctrl+Z is
-native undo of that edit; the next tap then finds the previous
-misspelling. The shared `McPhee.bindControlTap` helper is wired in `attach()`
-and in the add-on's `contenteditable` path so it works with or without the
-panel. Chords, long holds (>450 ms), pointer/wheel/clipboard/blur/input/
-selection/visibility events, and uncertain IME `Process` events without a
-physical Control `code` cancel the tap; keys pressed during a Control chord
-are purged on Control release so swallowed shortcut `keyup` events never jam
-later taps.
+A Control key tap with no other key applies the nearest confident spelling
+fix (local region rewrite, bigram-disambiguated context fix, or
+`guessCorrection`) to the nearest misspelled word at or behind the caret
+(one occurrence, undo-preserving). By explicit creator decision (2026-11-28),
+Control-tap stays strictly spelling-only by default: spacing style,
+double/single spaces, capitalization style, and proper-noun culture fixes
+remain intentional button actions rather than Control-tap rewrites. Left and
+right Control are the same gesture. Ctrl+Z is native undo of that edit; the
+next tap then finds the previous misspelling. The shared
+`McPhee.bindControlTap` helper is wired in `attach()` and in the add-on's
+`contenteditable` path so it works with or without the panel. Chords, long
+holds (>450 ms), pointer/wheel/clipboard/blur/input/selection/visibility
+events, and uncertain IME `Process` events without a physical Control `code`
+cancel the tap; keys pressed during a Control chord are purged on Control
+release so swallowed shortcut `keyup` events never jam later taps.
 
-## Space-boundary typos (v3.10.0; expanded v3.13.0)
+## Phrase-level Viterbi decoder and space-boundary typos (v3.10.0; expanded v3.13.0; bigram Viterbi v3.14.0)
 
-Both missing spaces (`ofthe` → `of the`, `thecat` → `the cat`, `alot` → `a lot`)
+Both missing spaces (`ofthe` → `of the`, `thecat` → `the cat`, `alot` → `a lot`,
+`inthemiddle` → `in the middle`, `thequick brownfox` → `the quick brown fox`)
 and extra or shifted spaces (`i fi` → `if I`, `beauti ful` → `beautiful`,
 `toget her` → `together`, `thec at` → `the cat`, `th ecat` → `the cat`,
-`abou t` → `about`) are detected. Missing-space splits are offered directly
-from `_suggest` (2- and 3-word splits), while pair rewrites inspect the
-misspelling together with its adjacent token (backward, forward, or both
-misspelled) when there is a unique dictionary-word reading one edit away.
-Control-tap, `localFix`, and the panel's preferred suggestion all use the
-region rewrite instead of mangling one fragment alone; `COMMON_TYPOS` keeps
-precedence so `to teh` fixes to `to the`. Standalone "i" in the rewrite is
-emitted as "I".
+`th ehouse` → `the house`, `goin gto` → `going to`, `abou t` → `about`,
+`do nt` → `don't`) are detected. When `bigramUrl` is loaded
+(`vendor/wordfreq/en-bigrams.txt`, 100,000 case-folded bigrams in half-bit
+quantized conditional costs), `src/03b-viterbi.js` runs:
 
-## Caps style (v3.12.0)
+- **QWERTY key-proximity channel costs** (weighted substitution, doubled
+  letter, transposition, and apostrophe costs) paired with **Stupid Backoff
+  bigram scoring** (`lmCost`) for contextual single-word ranking (`going ot
+  sleep` → `going to sleep`, `out ot town` → `out of town`, `lives ni London`
+  → `lives in London`). Auto-application requires a clear bit margin
+  (3.2 bits when both neighboring bigrams confirm, 4.5 bits on one-sided
+  context) so standalone ambiguous typos (`catt`) stay manual.
+- **Character-lattice Viterbi beam search** (`decodePhraseWindow`, beam width
+  12, Viterbi state recombination on `(lastWord, charEdits)`) over contiguous
+  misspelling clusters and long single run-on tokens (`>= 6` letters), jointly
+  scoring missing spaces, extra spaces, 1-char space shifts, contraction
+  apostrophes, and 1-char edits against neighboring context words.
+  `COMMON_TYPOS` keeps precedence so `to teh` fixes to `to the`. Standalone
+  "i" in rewrites is emitted as "I".
+
+## Word-origin overlay and Anglo-Saxon equivalents (v3.14.0)
+
+An optional etymology layer (`originsUrl` → `vendor/etymology/en-origins.txt`,
+`src/09-origins.js`) compiled offline from English Wiktionary Wiktextract
+(60,100 words across 13 origin codes) and Open English WordNet 2025 plus
+curated bridges (1,017 living Germanic equivalents — modern everyday English
+only, never revived obsolete words):
+
+- **Off by default, never clobbers issues.** The `origin` checker is disabled
+  in all three formality profiles until toggled on (`show overlay` or clicking
+  a family filter chip in the panel's **origins** block). Origin marks are
+  emitted only on clean prose tokens that no higher-priority rule (spelling,
+  unknown, culture, echo, obscure, caps, capitalization) already occupies, and
+  are excluded from the panel's header issue count and form guards.
+- **Same fail-closed overlay invariants.** Origin marks wrap existing token
+  character offsets only (`.mcphee-mark-origin mcphee-mark-origin-<group>`),
+  never inserting or removing characters, so content parity, origin parity,
+  and wrap parity hold identically.
+- **Undo-preserving replacements.** Clicking an Anglo-Saxon alternative
+  (`applyOriginReplacement`) rewrites every occurrence of that word through
+  minimal-span `execCommand("insertText")` edits while preserving per-token
+  capitalization; `keep` dismisses the word for the session.
+
+## Caps style (v3.12.0; expanded v3.14.0)
 
 The creator's directive is in the product decision log (2026-10-06). Caps
 is a level beside spelling, usage, and repetition: it characterizes the
@@ -344,8 +383,9 @@ whole text's capitalization style, says whether that style is consistent,
 and converts the text to any named style.
 
 - **Styles are a catalog** (`CAPS_STYLES`): each names a sentence-start
-  case and an optional sentence-gap string. traditional = capital starts
-  and `" "`; lcstyle = lowercase starts and no gap rule (null leaves gaps
+  case and an optional sentence-gap string. `traditional` = capital starts
+  and `" "`; `traditional2` (`traditional (2 sp)`) = capital starts and
+  `"  "`; `lcstyle` = lowercase starts and no gap rule (`null` leaves gaps
   alone). Adding a style is one catalog entry; the report, conversion,
   panel lines, and tests iterate the catalog.
 - **One observation pass feeds everything.** `capsObservations` finds
@@ -388,9 +428,9 @@ and converts the text to any named style.
 - `McPhee.version` + `CHANGELOG.md` are the contract; bump the version on
   every behavior change.
 - Authoring lives in focused modules under `src/` (`01-constants.js` through
-  `08-dock-guard.js`); `npm run build` (`scripts/build.js`, zero external
-  dependencies) concatenates them into the checked-in `mcphee.js` drop-in
-  bundle, and `npm test` verifies that `mcphee.js` matches `src/`.
+  `09-origins.js`, including `03b-viterbi.js`); `npm run build` (`scripts/build.js`,
+  zero external dependencies) concatenates them into the checked-in `mcphee.js`
+  drop-in bundle, and `npm test` verifies that `mcphee.js` matches `src/`.
 - Distribution stays copy-the-folder: a host copy can never break because
   master changed, and `scripts/sync-hosts.sh` copies the built drop-in assets
   verbatim into host directories (`--check` detects drift). "Catching up to

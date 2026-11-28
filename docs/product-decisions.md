@@ -693,6 +693,44 @@ Linked from [AGENTS.md](../AGENTS.md).
   and the merged Firefox add-on's visible popup and toast strings ("agree to
   your readme.md proposals as well as the other one").
 
+## 2026-11-28 — Bigram Viterbi phrase decoder, word-origin / Anglo-Saxon pass, and spelling-only Control-tap default
+
+- Creator directed:
+  - Build the client-side bigram Viterbi beam decoder for phrase-level
+    spelling and space-boundary correction ("ah, the Viterbi beam decoder
+    sounds good to me").
+  - Proceed with the word-origin / Anglo-Saxon origin view, etymology
+    dictionary research, and filtering quality pass ("also, let's do the
+    next pass! this may require some ral reasearch! it can be hard to locate
+    the right etymology dictionaries and things!").
+  - Keep reverse-Control (`Control`-tap) strictly spelling-only by default;
+    spacing style, double/single spacing, and capitalization changes stay on
+    explicit buttons and intentional actions ("for reverste-ctrl, i think
+    the default should be aas it is now. actually yeah. other things like
+    double/single spacing, caps, etc should be done via buttons and more
+    intentional actions please.").
+  - Complete all `mcphee` work before syncing or re-releasing host projects.
+- Agent's implementation notes, not the creator's statements:
+  - Shipped in `3.14.0`: vendored `vendor/wordfreq/en-bigrams.txt` (100,000
+    unique case-folded bigrams compiled from Norvig's Google Web Trillion
+    Word Corpus counts via `scripts/build-bigrams.py`) and
+    `src/03b-viterbi.js` (QWERTY key-proximity channel costs + bigram Stupid
+    Backoff + character-lattice Viterbi beam decoder handling multi-word
+    missing spaces, extra/shifted spaces, split contractions, and contextual
+    single-word disambiguation such as `going ot sleep` → `going to sleep`
+    and `out ot town` → `out of town`); vendored `vendor/etymology/en-origins.txt`
+    (60,100 English words across 13 origin families extracted from English
+    Wiktionary Wiktextract plus 1,017 living Germanic equivalents compiled
+    from Open English WordNet 2025 + curated bridges via
+    `scripts/build-etymology.py`) and `src/09-origins.js` (toggleable
+    non-clobbering word-origin overlay, `% Germanic` composition readout,
+    clickable family filter chips, and undo-preserving Anglo-Saxon
+    replacements); panel issue-category filter bar (`all`, `spelling`,
+    `names`, `repetition`, `caps`, `spaces`); morphological stem frequency
+    backoff in `rankOf()` so common inflections like `softened` do not fire
+    `obscureRepeat`; and `traditional (2 sp)` in `CAPS_STYLES` for one-click
+    switching between 1-space traditional, 2-space traditional, and `lcstyle`.
+
 ## Earlier standing decisions (recorded 2026-08-02)
 
 - **Double spaces**: exactly two spaces after sentence-ending punctuation

@@ -1,5 +1,56 @@
 # McPhee changelog
 
+## 3.14.0 — 2026-11-28
+
+Client-side bigram Viterbi phrase decoder, toggleable word-origin overlay with
+living Germanic ("Anglo-Saxon") equivalents, panel category filtering,
+morphological stem frequency backoff, and `traditional (2 sp)` caps style.
+
+- **Bigram Viterbi phrase decoder (`src/03b-viterbi.js` + `vendor/wordfreq/en-bigrams.txt`):**
+  Added a compact 535 KB bigram language model (100,000 case-folded bigrams
+  quantized in half-bit steps, compiled reproducibly by `scripts/build-bigrams.py`
+  from Norvig's Google Web Trillion Word Corpus `count_2w.txt`) paired with
+  QWERTY key-proximity edit channel costs and a character-lattice Viterbi beam
+  decoder (`decodePhraseWindow`, `lmCost`, `attachViterbiFixes`). Jointly
+  resolves multi-word missing-space runs (`thequick brownfox` → `the quick
+  brown fox`, `inthemiddle` → `in the middle`), shifted/extra spaces (`th
+  ehouse` → `the house`, `goin gto` → `going to`, `beauti ful` → `beautiful`),
+  split contractions (`do nt` → `don't`), and bigram-disambiguated single
+  misspellings (`going ot sleep` → `going to sleep`, `out ot town` → `out of
+  town`, `lives ni London` → `lives in London`). Control-tap remains strictly
+  spelling-only by default (creator decision 2026-11-28). Failed `bigramUrl`
+  loads reject loudly.
+- **Word-origin view and living Germanic equivalents (`src/09-origins.js` + `vendor/etymology/en-origins.txt`):**
+  Added a 558 KB etymology dataset covering 60,100 English words across 13
+  origin codes (97.6% top-2k, 93.7% top-10k, 84.8% top-30k coverage; compiled
+  reproducibly by `scripts/build-etymology.py` from English Wiktionary
+  Wiktextract) plus 1,017 living Germanic equivalents (compiled from Open
+  English WordNet 2025 filtered to modern lowercase Germanic synonyms plus
+  curated bridges such as `liberty` → `freedom`, `commence` → `begin`,
+  `interrogate` → `ask`, `royal` → `kingly`). Added `wordOrigin`,
+  `angloSuggestions`, `ignoreOriginSuggestion`, `originReport`, and
+  `applyOriginReplacement`, optional `origin` checker (off by default,
+  non-clobbering over spelling/style marks), `McPhee.originFamilies` /
+  `McPhee.originGroups`, and the panel's collapsible **origins** block
+  (`% Germanic` readout, `show overlay` toggle, clickable family filter chips,
+  and undo-preserving Anglo-Saxon replacement rows with `keep` dismissal).
+  Failed `originsUrl` loads reject loudly.
+- **Filtering quality and caps style switching:**
+  - Added a compact panel issue-category filter bar (`all`, `spelling`,
+    `names`, `repetition`, `caps`, `spaces`) whenever two or more categories
+    are active.
+  - Added morphological stem frequency backoff in `rankOf()` so everyday
+    inflections of common words (`softened`, `brightly`) inherit stem
+    frequency instead of falsely triggering `obscureRepeat`.
+  - Added `traditional2` (`traditional (2 sp)`) to `CAPS_STYLES` so texts can
+    be characterized and converted globally (with preview and undo/redo)
+    between one-space traditional, two-space traditional, and `lcstyle`.
+- **Firefox add-on (`personalize-spelling-mcphee/` v0.4.0):** Bundled
+  `en-bigrams.txt` and `en-origins.txt` in `build.sh` and `manifest.json`,
+  wired `bigramUrl` and `originsUrl` in `content.js`, and added `origin` mark
+  colors to `editable.js` and `page.css`. Updated `scripts/sync-hosts.sh` to
+  copy both new datasets into host directories.
+
 ## 3.13.0 — 2026-11-28
 
 Modular source layout, reconciled canonical fixes, space-error suggestions,

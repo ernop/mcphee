@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "personalized-spelling",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Apply personalized-spelling to form inputs you allow, with optional hard submit blocking on misspellings. Only those forms are seen or checked.",
   "icons": {
     "32": "icons/icon-32.png",
@@ -40,7 +40,9 @@
         "vendor/typo/en_US.dic",
         "vendor/typo/en_US_2026.aff",
         "vendor/typo/en_US_2026.dic",
-        "vendor/wordfreq/en-30k.txt"
+        "vendor/wordfreq/en-30k.txt",
+        "vendor/wordfreq/en-bigrams.txt",
+        "vendor/etymology/en-origins.txt"
       ],
       "matches": ["<all_urls>"]
     }

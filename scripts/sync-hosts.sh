@@ -18,7 +18,7 @@ fi
 
 node "$ROOT/scripts/build.js" --check >/dev/null
 
-FILES="mcphee.js mcphee.css vendor/typo/typo.min.js vendor/typo/en_US.aff vendor/typo/en_US.dic vendor/typo/en_US_2026.aff vendor/typo/en_US_2026.dic vendor/wordfreq/en-30k.txt"
+FILES="mcphee.js mcphee.css vendor/typo/typo.min.js vendor/typo/en_US.aff vendor/typo/en_US.dic vendor/typo/en_US_2026.aff vendor/typo/en_US_2026.dic vendor/wordfreq/en-30k.txt vendor/wordfreq/en-bigrams.txt vendor/etymology/en-origins.txt"
 
 FAILED=0
 for DEST in "$@"; do
@@ -33,7 +33,7 @@ for DEST in "$@"; do
       echo "ok    $DEST matches mcphee $(node -e "console.log(require('$ROOT/package.json').version)")"
     fi
   else
-    mkdir -p "$DEST/vendor/typo" "$DEST/vendor/wordfreq"
+    mkdir -p "$DEST/vendor/typo" "$DEST/vendor/wordfreq" "$DEST/vendor/etymology"
     for F in $FILES; do
       cp "$ROOT/$F" "$DEST/$F"
     done

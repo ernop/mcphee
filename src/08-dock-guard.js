@@ -212,6 +212,8 @@
     var loads = [loadText(options.affUrl), loadText(options.dicUrl)];
     var idx2026 = -1;
     var idxFreq = -1;
+    var idxBigrams = -1;
+    var idxOrigins = -1;
     if (options.affUrl2026 && options.dicUrl2026) {
       idx2026 = loads.length;
       loads.push(loadText(options.affUrl2026), loadText(options.dicUrl2026));
@@ -219,6 +221,14 @@
     if (options.freqUrl) {
       idxFreq = loads.length;
       loads.push(loadText(options.freqUrl));
+    }
+    if (options.bigramUrl) {
+      idxBigrams = loads.length;
+      loads.push(loadText(options.bigramUrl));
+    }
+    if (options.originsUrl) {
+      idxOrigins = loads.length;
+      loads.push(loadText(options.originsUrl));
     }
     return Promise.all(loads).then(function (parts) {
       var dict = new Typo("en_US", parts[0], parts[1]);
@@ -234,6 +244,12 @@
           var word = lines[i].trim();
           if (word && !freqRank.has(word)) freqRank.set(word, i + 1);
         }
+      }
+      if (idxBigrams >= 0 && parts[idxBigrams]) {
+        createOpts.bigrams = parseBigrams(parts[idxBigrams]);
+      }
+      if (idxOrigins >= 0 && parts[idxOrigins]) {
+        createOpts.origins = parseOrigins(parts[idxOrigins]);
       }
       var checker = new Checker(dict, createOpts, freqRank);
       if (checker.remote && options.autoSync !== false) {

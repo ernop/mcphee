@@ -21,6 +21,10 @@
       if (issue.kind === "doublespace") {
         out.push('<mark class="mcphee-mark-doublespace" data-start="' + issue.start + '">'
           + text.slice(issue.start, issue.end) + "</mark>");
+      } else if (issue.kind === "origin") {
+        out.push('<mark class="mcphee-mark-origin mcphee-mark-origin-' + issue.originGroup
+          + '" data-start="' + issue.start + '" data-origin="' + issue.originCode + '">'
+          + escapeHtml(text.slice(issue.start, issue.end)) + "</mark>");
       } else {
         var cls = issue.kind === "word" ? issue.classification : issue.kind;
         out.push('<mark class="mcphee-mark-' + cls + '" data-start="' + issue.start + '">'
@@ -304,6 +308,7 @@
         if (o.profile !== undefined) renderOpts.profile = o.profile;
         if (o.rules !== undefined) renderOpts.rules = o.rules;
         if (o.checkers !== undefined) renderOpts.checkers = o.checkers;
+        if (o.originGroups !== undefined) renderOpts.originGroups = o.originGroups;
         refresh(true);
       },
       setEnabled: function (on) {

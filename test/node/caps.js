@@ -14,8 +14,8 @@ async function main() {
     exclude: [/\{\{[\s\S]*?\}\}/g],
   });
 
-  H.eq(sandbox.McPhee.capsStyles.map(s => s.id).join(","), "traditional,lcstyle",
-    "the style catalog has traditional and lcstyle");
+  H.eq(sandbox.McPhee.capsStyles.map(s => s.id).join(","), "traditional,traditional2,lcstyle",
+    "the style catalog has traditional, traditional2, and lcstyle");
 
   // --- characterization ---
   const trad = checker.capsReport("The dog sat. The cat ran! Then it rained.");
@@ -23,12 +23,22 @@ async function main() {
   H.eq(trad.gapWidth, "one", "single-space sentence gaps read as one");
   H.ok(trad.consistent, "uniform starts and gaps are consistent");
   H.eq(trad.styles[0].matchPercent, 100, "traditional text matches traditional 100%");
-  H.eq(trad.styles[1].matchPercent, 0, "traditional text matches lcstyle 0%");
+  H.eq(trad.styles[1].matchPercent, 60, "one-space capital text matches traditional2 60% (3/5)");
+  H.eq(trad.styles[2].matchPercent, 0, "traditional text matches lcstyle 0%");
+
+  const trad2 = checker.capsReport("The dog sat.  The cat ran!  Then it rained.");
+  H.eq(trad2.startCase, "upper", "two-space capital starts read as upper");
+  H.eq(trad2.gapWidth, "two", "two-space sentence gaps read as two");
+  H.ok(trad2.consistent, "uniform two-space text is consistent");
+  H.eq(trad2.styles[1].matchPercent, 100, "two-space text matches traditional2 100%");
+  H.eq(checker.convertCaps("the dog sat. the cat ran!", "traditional2").text,
+    "The dog sat.  The cat ran!",
+    "traditional2 converts starts to capital and gaps to two spaces");
 
   const lc = checker.capsReport("the dog sat. the cat ran\nthen it rained");
   H.eq(lc.startCase, "lower", "lowercase starts read as lower");
   H.ok(lc.consistent, "all-lowercase starts are consistent");
-  H.eq(lc.styles[1].matchPercent, 100, "lcstyle text matches lcstyle 100%");
+  H.eq(lc.styles[2].matchPercent, 100, "lcstyle text matches lcstyle 100%");
   H.eq(lc.starts.lower, 3, "a new line starts a sentence even without end punctuation");
 
   const mixed = checker.capsReport("The dog sat. the cat ran.  Then it rained. So it goes.");
@@ -39,8 +49,10 @@ async function main() {
   H.eq(mixed.gaps.one + "/" + mixed.gaps.two, "2/1", "gap counts split 2 one-space / 1 two-space");
   // traditional: 4 starts + 3 gaps relevant; 1 lowercase start + 1 two-space gap to change.
   H.eq(mixed.styles[0].matchPercent, 71, "traditional match is 5 of 7, floored to 71%");
+  // traditional2: 4 starts + 3 gaps relevant; 1 lowercase start + 2 one-space gaps to change (4/7 = 57%).
+  H.eq(mixed.styles[1].matchPercent, 57, "traditional2 match is 4 of 7, floored to 57%");
   // lcstyle has no gap rule: 4 starts relevant, 3 capital starts to change.
-  H.eq(mixed.styles[1].matchPercent, 25, "lcstyle match counts starts only: 1 of 4");
+  H.eq(mixed.styles[2].matchPercent, 25, "lcstyle match counts starts only: 1 of 4");
 
   H.eq(checker.capsReport("").startCase, null, "empty text has no deciding starts");
   H.ok(checker.capsReport("").consistent, "empty text is not mixed");

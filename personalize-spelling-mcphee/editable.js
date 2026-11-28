@@ -278,6 +278,7 @@
     }
 
     function issueClass(issue) {
+      if (issue.kind === "origin") return "mcphee-ce-origin-" + issue.originGroup;
       if (issue.kind === "word") return MARK_CLASS[issue.classification] || MARK_CLASS.misspelled;
       return MARK_CLASS[issue.kind] || MARK_CLASS.misspelled;
     }
@@ -465,6 +466,7 @@
         if (o.profile !== undefined) renderOpts.profile = o.profile;
         if (o.rules !== undefined) renderOpts.rules = o.rules;
         if (o.checkers !== undefined) renderOpts.checkers = o.checkers;
+        if (o.originGroups !== undefined) renderOpts.originGroups = o.originGroups;
         refresh(true);
       },
       setEnabled: function (on) {

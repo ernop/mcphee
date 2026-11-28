@@ -1,4 +1,4 @@
-  var VERSION = "3.13.0";
+  var VERSION = "3.14.0";
 
   // Keep accented words, contractions, and identifiers intact while preserving
   // UTF-16 offsets for textarea selections.
@@ -17,17 +17,17 @@
     standard: {
       misspelled: true, unknown: true, doublespace: true,
       sentenceCapitalization: false, terminalPunctuation: false,
-      echo: true, obscureRepeat: true, culture: true, caps: true,
+      echo: true, obscureRepeat: true, culture: true, caps: true, origin: false,
     },
     strict: {
       misspelled: true, unknown: true, doublespace: true,
       sentenceCapitalization: true, terminalPunctuation: true,
-      echo: true, obscureRepeat: true, culture: true, caps: true,
+      echo: true, obscureRepeat: true, culture: true, caps: true, origin: false,
     },
     casual: {
       misspelled: true, unknown: false, doublespace: true,
       sentenceCapitalization: false, terminalPunctuation: false,
-      echo: false, obscureRepeat: false, culture: false, caps: true,
+      echo: false, obscureRepeat: false, culture: false, caps: true, origin: false,
     },
   };
 
@@ -85,6 +85,10 @@
       label: "extra spaces (yellow)",
       profiles: { standard: true, strict: true, casual: true },
       defaultOrder: 9 },
+    { id: "origin", kind: "flag", rule: "origin",
+      label: "word origins overlay",
+      profiles: { standard: false, strict: false, casual: false },
+      defaultOrder: 10, optional: true },
   ];
 
   // Formality ladder shown by the panel chooser; maps display names to
@@ -135,7 +139,35 @@
   // ---------- caps style catalog ----------
   var CAPS_STYLES = [
     { id: "traditional", label: "traditional", startCase: "upper", sentenceGap: " " },
+    { id: "traditional2", label: "traditional (2 sp)", startCase: "upper", sentenceGap: "  " },
     { id: "lcstyle", label: "lcstyle", startCase: "lower", sentenceGap: null },
+  ];
+
+  // ---------- word-origin families ----------
+  var ORIGIN_META = {
+    oe: { code: "oe", label: "Old English", group: "oe", germanic: true },
+    on: { code: "on", label: "Old Norse", group: "on", germanic: true },
+    gm: { code: "gm", label: "Dutch / German", group: "gm", germanic: true },
+    fr: { code: "fr", label: "French", group: "fr", germanic: false },
+    la: { code: "la", label: "Latin", group: "la", germanic: false },
+    gr: { code: "gr", label: "Greek", group: "gr", germanic: false },
+    it: { code: "it", label: "Italian", group: "ot", germanic: false },
+    es: { code: "es", label: "Spanish", group: "ot", germanic: false },
+    ar: { code: "ar", label: "Arabic", group: "ot", germanic: false },
+    ja: { code: "ja", label: "Japanese", group: "ot", germanic: false },
+    ce: { code: "ce", label: "Celtic", group: "ot", germanic: false },
+    sa: { code: "sa", label: "Sanskrit / Indian", group: "ot", germanic: false },
+    ot: { code: "ot", label: "Other", group: "ot", germanic: false },
+  };
+
+  var ORIGIN_GROUPS = [
+    { id: "oe", label: "Old English", germanic: true },
+    { id: "on", label: "Old Norse", germanic: true },
+    { id: "gm", label: "Germanic", germanic: true },
+    { id: "fr", label: "French", germanic: false },
+    { id: "la", label: "Latin", germanic: false },
+    { id: "gr", label: "Greek", germanic: false },
+    { id: "ot", label: "Other", germanic: false },
   ];
 
   var NON_TERMINAL_ABBREVIATIONS = new Set("mr mrs ms dr st vs etc e.g i.e cf jr sr prof approx".split(" "));

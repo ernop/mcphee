@@ -2,7 +2,8 @@
 
 Puts personalized-spelling on form inputs you have allowed, with optional
 per-form hard submit blocking (merged from the retired `extension/` Guard
-add-on in v0.3.0). Product description:
+add-on in v0.3.0; phrase-level Viterbi bigrams and toggleable word-origin
+overlay added in v0.4.0). Product description:
 [docs/personalize-spelling-mcphee.md](../docs/personalize-spelling-mcphee.md).
 
 ## Build (required before first load)

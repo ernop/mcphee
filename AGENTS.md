@@ -82,17 +82,22 @@ Technical:
   — the unified Firefox add-on (checking, highlighting, and optional
   per-form hard submit blocking): build, load, allow a form, guard submit.
 - `src/` + `scripts/build.js` — modular authoring sources (`01-constants.js`
-  through `08-dock-guard.js`) concatenated into the checked-in `mcphee.js`
-  drop-in bundle via `npm run build` (verified by `npm test`). `scripts/sync-hosts.sh`
-  copies built drop-in assets verbatim into host directories.
+  through `09-origins.js`, including `03b-viterbi.js`) concatenated into the
+  checked-in `mcphee.js` drop-in bundle via `npm run build` (verified by
+  `npm test`). `scripts/build-bigrams.py` and `scripts/build-etymology.py`
+  regenerate the vendored bigram and word-origin tables offline.
+  `scripts/sync-hosts.sh` copies built drop-in assets verbatim into host
+  directories.
 - `test/` — two layers, split by what each can see:
   - `test/node/` — analysis-layer suites in a VM sandbox: rules, exclusion
     zones, caret mapping written in caret notation ("|" marks the caret,
     so every expectation is a picture of the textarea, never offset
     arithmetic), in-progress-word display, Control-tap backward fix,
     checker optionsets (enable / order / params, two dictionaries), caps
-    style (report, conversion, partial application, departures), and
-    corrections / space-error / remote-sync regressions (`corrections.js`).
+    style (report, conversion, partial application, departures),
+    corrections / space-error / remote-sync regressions (`corrections.js`),
+    bigram Viterbi phrase decoding (`viterbi.js`), and word-origin /
+    Anglo-Saxon / morphological-rank tests (`origins.js`).
     Run: `npm test`.
   - `test/browser/suite.py` — Playwright suite for what Node cannot see:
     overlay visibility, wrap-parity integrity across a content matrix,

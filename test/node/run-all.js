@@ -13,6 +13,8 @@ const files = [
   "checkers.js",
   "caps.js",
   "corrections.js",
+  "viterbi.js",
+  "origins.js",
 ];
 let failed = 0;
 

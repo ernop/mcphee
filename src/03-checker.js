@@ -20,6 +20,9 @@
     this.ignoredWords = new Set();
     this.loadIgnoredWords();
     this.freqRank = freqRank || null;
+    this.bigrams = options.bigrams || null;
+    this.origins = options.origins || null;
+    this.ignoredOriginSuggestions = new Set();
     this.echoWindowWords = options.echoWindowWords || 50;
     this.echoCommonRank = options.echoCommonRank || 2000;
     this.obscureRank = options.obscureRank || 10000;
@@ -218,6 +221,18 @@
     if (r === undefined && norm.indexOf("'") !== -1) {
       r = this.freqRank.get(norm.replace(/'/g, ""));
     }
+    if (r === undefined || r > this.obscureRank) {
+      // Check common English inflectional stems so everyday derived forms of
+      // frequent words ("softened", "brightly") are not misread as obscure.
+      var stems = originStemCandidates(norm);
+      for (var i = 0; i < stems.length; i++) {
+        var sr = this.freqRank.get(stems[i]);
+        if (typeof sr === "number" && sr > 0) {
+          var scaled = Math.round(sr * 2.5);
+          if (r === undefined || scaled < r) r = scaled;
+        }
+      }
+    }
     return r === undefined ? Infinity : r;
   };
 
@@ -369,7 +384,10 @@
   Checker.prototype.availableCheckers = function () {
     var self = this;
     return CHECKER_CATALOG.filter(function (c) {
-      if (c.optional && !self.dicts[c.dictId]) return false;
+      if (c.optional) {
+        if (c.dictId) return !!self.dicts[c.dictId];
+        if (c.id === "origin") return !!self.origins;
+      }
       return true;
     });
   };
@@ -688,7 +706,13 @@
         if (da !== db) return da - db;
         var fa = self._candidateFreqCost(aa);
         var fb = self._candidateFreqCost(bb);
-        if (Math.abs(fa - fb) > 1e-9) return fa - fb;
+        if (aa.indexOf(" ") === -1 && bb.indexOf(" ") === -1 && da === 1) {
+          var qa = fa + (channelCost(lower, aa) - 4.5) * 0.5;
+          var qb = fb + (channelCost(lower, bb) - 4.5) * 0.5;
+          if (Math.abs(qa - qb) > 1e-9) return qa - qb;
+        } else if (Math.abs(fa - fb) > 1e-9) {
+          return fa - fb;
+        }
         return sharedPrefixSuffixLength(lower, bb) - sharedPrefixSuffixLength(lower, aa)
           || a.localeCompare(b);
       });
@@ -964,7 +988,10 @@
       }
     }
 
-    if (rules.misspelled) this.attachRegionFixes(text, words, issues, dicts);
+    if (rules.misspelled) {
+      this.attachRegionFixes(text, words, issues, dicts);
+      this.attachViterbiFixes(text, words, issues, dicts);
+    }
     var phraseCovered = rules.echo
       ? this.addPhraseRepetitionIssues(text, words, excludedList, issues, params.echoWindowWords)
       : new Set();
@@ -986,6 +1013,9 @@
       this._capsDeparturesFrom(text, capsObs).forEach(function (c) {
         if (!flaggedCursor(c.start, c.end)) issues.push(c);
       });
+    }
+    if (rules.origin && this.origins) {
+      this.addOriginIssues(words, issues, opts);
     }
     if (opts && typeof opts.caret === "number") {
       issues = hideTypingWord(issues, text, opts.caret);
@@ -1023,6 +1053,8 @@
     var span = null;
     if (issue.regionFix) {
       if (issue.regionFix.automatic) span = issue.regionFix;
+    } else if (issue.contextFix && issue.contextFix.automatic) {
+      span = issue.contextFix;
     } else {
       var correction = this._pickCorrection(issue.value, dicts);
       if (correction) span = { start: issue.start, end: issue.end, to: correction };
@@ -1054,6 +1086,8 @@
       if (issue.kind === "word" && issue.classification === "misspelled") {
         if (issue.regionFix) {
           if (issue.regionFix.automatic) edit = issue.regionFix;
+        } else if (issue.contextFix && issue.contextFix.automatic) {
+          edit = issue.contextFix;
         } else {
           var correction = this._pickCorrection(issue.value, dicts);
           if (correction) edit = { start: issue.start, end: issue.end, to: correction };

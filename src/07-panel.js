@@ -45,6 +45,9 @@
 
     var showConfig = false;
     var showIgnored = false;
+    var showOriginDetails = false;
+    var activeCategory = "all";
+    var selectedOriginGroups = new Set();
     var confirmUnignoreAll = false;
     var detached = false;
     var confirmTimer = null;
@@ -89,11 +92,13 @@
       analyzeOpts.profile = currentProfile;
       analyzeOpts.rules = Object.assign({}, config.rules, ruleOverrides.rules);
       analyzeOpts.checkers = effectiveCheckerOverrides();
+      analyzeOpts.originGroups = selectedOriginGroups.size ? Array.from(selectedOriginGroups) : null;
       if (config.controller && config.controller.setRules) {
         config.controller.setRules({
           profile: analyzeOpts.profile,
           rules: analyzeOpts.rules,
           checkers: analyzeOpts.checkers,
+          originGroups: analyzeOpts.originGroups,
         });
       }
     }
@@ -212,7 +217,7 @@
       afterAction();
     }
 
-    function wordRow(value, classification, count, regionTo) {
+    function wordRow(value, classification, count, regionTo, contextSuggestions) {
       var label = document.createElement("span");
       label.className = "mcphee-panel-word mcphee-panel-word-" + classification;
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
@@ -227,7 +232,9 @@
           }));
         }
         var preferred = self.pickCorrection(value, analyzeOpts);
-        var suggestions = (preferred ? [preferred] : []).concat(self.suggest(value, 3, analyzeOpts) || []);
+        var suggestions = (contextSuggestions || [])
+          .concat(preferred ? [preferred] : [])
+          .concat(self.suggest(value, 3, analyzeOpts) || []);
         suggestions.forEach(function (s) {
           var key = spellingKey(s);
           if (seen.has(key) || seen.size >= 3) return;
@@ -632,12 +639,144 @@
       return box;
     }
 
+    function setOriginOverlay(enabled) {
+      ruleOverrides.checkers = ruleOverrides.checkers || {};
+      ruleOverrides.checkers.origin = Object.assign({}, ruleOverrides.checkers.origin, { enabled: !!enabled });
+      persistOverrides();
+      applyRuleState();
+      render({ fromAction: true });
+    }
+
+    function originsSection() {
+      var value = textarea.value;
+      var report = self.originReport(value, analyzeOpts);
+      var overlayOn = !!rulesFromCheckers(activeCheckers()).origin;
+      var box = document.createElement("div");
+      box.className = "mcphee-origins";
+
+      var head = document.createElement("div");
+      head.className = "mcphee-origins-head";
+      head.appendChild(textSpan("origins", "mcphee-origins-title"));
+      var summary = report.germanicPercent === null
+        ? "no words"
+        : report.germanicPercent + "% Germanic (" + report.knownWords + " words)";
+      head.appendChild(textSpan(summary, "mcphee-origins-summary"));
+
+      var overlayBtn = button(overlayOn ? "overlay on" : "show overlay", "mcphee-origins-toggle", function () {
+        setOriginOverlay(!overlayOn);
+      });
+      if (overlayOn) overlayBtn.classList.add("mcphee-formality-selected");
+      head.appendChild(overlayBtn);
+
+      if (report.suggestions.length) {
+        var detBtn = button("Anglo-Saxon (" + report.suggestions.length + ")", "mcphee-origins-details", function () {
+          showOriginDetails = !showOriginDetails;
+          render({ fromAction: true });
+        });
+        if (showOriginDetails) detBtn.classList.add("mcphee-formality-selected");
+        head.appendChild(detBtn);
+      }
+      box.appendChild(head);
+
+      if (report.knownWords) {
+        var chips = document.createElement("div");
+        chips.className = "mcphee-origin-chips";
+        var allChip = button("all", "mcphee-origin-chip", function () {
+          selectedOriginGroups.clear();
+          applyRuleState();
+          render({ fromAction: true });
+        });
+        if (selectedOriginGroups.size === 0) allChip.classList.add("mcphee-formality-selected");
+        chips.appendChild(allChip);
+
+        report.groups.forEach(function (g) {
+          if (!g.count) return;
+          var chip = button(g.label + " " + g.percent + "%", "mcphee-origin-chip mcphee-origin-chip-" + g.id, function () {
+            if (selectedOriginGroups.has(g.id)) selectedOriginGroups.delete(g.id);
+            else selectedOriginGroups.add(g.id);
+            if (!overlayOn && selectedOriginGroups.size) {
+              ruleOverrides.checkers = ruleOverrides.checkers || {};
+              ruleOverrides.checkers.origin = Object.assign({}, ruleOverrides.checkers.origin, { enabled: true });
+              persistOverrides();
+            }
+            applyRuleState();
+            render({ fromAction: true });
+          });
+          chip.title = g.count + " word" + (g.count === 1 ? "" : "s") + " — click to filter overlay";
+          if (selectedOriginGroups.has(g.id)) chip.classList.add("mcphee-formality-selected");
+          chips.appendChild(chip);
+        });
+        box.appendChild(chips);
+      }
+
+      if ((showOriginDetails || overlayOn) && report.suggestions.length) {
+        var list = document.createElement("div");
+        list.className = "mcphee-origin-list";
+        report.suggestions.slice(0, 30).forEach(function (item) {
+          var row = document.createElement("div");
+          row.className = "mcphee-origin-row";
+          var wordEl = textSpan(
+            item.count > 1 ? item.word + " \u00d7" + item.count : item.word,
+            "mcphee-panel-word mcphee-mark-origin-" + item.origin.group
+          );
+          var tagEl = textSpan(item.origin.label, "mcphee-origin-tag");
+          var fixes = document.createElement("span");
+          fixes.className = "mcphee-panel-fixes";
+          item.alternatives.forEach(function (alt) {
+            fixes.appendChild(button(alt, "mcphee-panel-suggestion", function () {
+              self.applyOriginReplacement(textarea, item.key, alt, analyzeOpts);
+              afterAction();
+            }));
+          });
+          var dismiss = button("keep", "mcphee-panel-ignore", function () {
+            self.ignoreOriginSuggestion(item.key);
+            render({ fromAction: true });
+          });
+          var sel = button("select", "mcphee-panel-select", function () {
+            var span = item.spans[0];
+            if (!span) return;
+            textarea.focus({ preventScroll: true });
+            textarea.setSelectionRange(span[0], span[1]);
+            if (config.controller && config.controller.scrollToOffset) {
+              config.controller.scrollToOffset(span[0]);
+            }
+          });
+          row.append(wordEl, tagEl, fixes, dismiss, sel);
+          row.addEventListener("mouseenter", function () {
+            if (config.controller && config.controller.hoverStart) {
+              config.controller.hoverStart(item.spans.map(function (s) { return s[0]; }));
+            }
+          });
+          row.addEventListener("mouseleave", function () {
+            if (config.controller && config.controller.hoverStop) config.controller.hoverStop();
+          });
+          row.addEventListener("click", function (e) {
+            if (e.target.closest("button")) return;
+            sel.click();
+          });
+          list.appendChild(row);
+        });
+        box.appendChild(list);
+      }
+
+      return box;
+    }
+
+    var CATEGORY_ORDER = [
+      { id: "spelling", label: "spelling" },
+      { id: "names", label: "names" },
+      { id: "repetition", label: "repetition" },
+      { id: "caps", label: "caps" },
+      { id: "spaces", label: "spaces" },
+    ];
+
     function render(renderMeta) {
       if (detached) return;
       renderMeta = renderMeta || {};
-      var issues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
+      var allIssues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
         caret: typingCaret(textarea),
       }));
+      var issues = allIssues.filter(function (i) { return i.kind !== "origin"; });
       var scroller = panelScroller();
       var savedScroll = scroller ? scroller.scrollTop : 0;
       container.innerHTML = "";
@@ -674,6 +813,7 @@
       if (showConfig) container.appendChild(configSection());
       if (showIgnored) container.appendChild(ignoredSection());
       if (rulesFromCheckers(activeCheckers()).caps) container.appendChild(capsSection());
+      if (self.origins) container.appendChild(originsSection());
 
       var wordGroups = new Map();
       var cultureGroups = new Map();
@@ -689,10 +829,12 @@
             group.count++;
             group.spans.push([issue.start, issue.end]);
             if (!group.regionTo && issue.regionFix) group.regionTo = issue.regionFix.to;
+            if (!group.contextSuggestions && issue.contextSuggestions) group.contextSuggestions = issue.contextSuggestions;
           } else {
             wordGroups.set(key, {
               count: 1, start: issue.start, spans: [[issue.start, issue.end]],
               regionTo: issue.regionFix ? issue.regionFix.to : null,
+              contextSuggestions: issue.contextSuggestions || null,
             });
           }
         } else if (issue.kind === "culture") {
@@ -733,15 +875,17 @@
         var parts = key.split("\u0000");
         rows.push({
           rank: SECTION_RANK[parts[1]],
+          category: parts[1] === "misspelled" ? "spelling" : "names",
           start: group.start,
           spans: group.spans,
-          el: wordRow(parts[0], parts[1], group.count, group.regionTo),
+          el: wordRow(parts[0], parts[1], group.count, group.regionTo, group.contextSuggestions),
         });
       });
 
       cultureGroups.forEach(function (group, value) {
         rows.push({
           rank: SECTION_RANK.culture,
+          category: "names",
           start: group.start,
           spans: group.spans,
           el: cultureRow(value, group.expected, group.count),
@@ -769,6 +913,7 @@
         });
         rows.push({
           rank: SECTION_RANK[group.kind],
+          category: "repetition",
           start: group.start,
           spans: group.spans,
           el: panelRow([label], notRare, dismiss, sel),
@@ -799,6 +944,7 @@
           capFixes.appendChild(capBtn);
           rows.push({
             rank: SECTION_RANK.capitalization,
+            category: "caps",
             start: issue.start,
             spans: [[issue.start, issue.end]],
             el: panelRow([label, capFixes], ignoreButton(issue.value), null, selectButton(sameCap)),
@@ -813,6 +959,7 @@
           prow.classList.add("mcphee-panel-note");
           rows.push({
             rank: SECTION_RANK.punctuation,
+            category: "caps",
             start: issue.start,
             spans: [[issue.start, issue.end]],
             el: prow,
@@ -835,6 +982,7 @@
           cFixes.appendChild(cFix);
           rows.push({
             rank: SECTION_RANK.caps,
+            category: "caps",
             start: issue.start,
             spans: [[issue.start, issue.end]],
             el: panelRow([cLabel, cFixes], null, null, selectButton(sameCaps)),
@@ -860,6 +1008,7 @@
         });
         rows.push({
           rank: SECTION_RANK.doublespace,
+          category: "spaces",
           start: firstDoubleSpaceStart,
           spans: doubleSpaceSpans,
           el: panelRow([slabel, collapseBtn], null, null, sSel),
@@ -867,11 +1016,41 @@
       }
 
       rows.sort(function (a, b) { return a.rank - b.rank || a.start - b.start; });
+
+      var catCounts = {};
       rows.forEach(function (r) {
+        if (r.category) catCounts[r.category] = (catCounts[r.category] || 0) + 1;
+      });
+      var presentCats = CATEGORY_ORDER.filter(function (c) { return catCounts[c.id]; });
+      if (activeCategory !== "all" && !catCounts[activeCategory]) activeCategory = "all";
+      if (presentCats.length >= 2) {
+        var filterBar = document.createElement("div");
+        filterBar.className = "mcphee-filter-bar";
+        var allBtn = button("all (" + rows.length + ")", "mcphee-filter-pill", function () {
+          activeCategory = "all";
+          render({ fromAction: true });
+        });
+        if (activeCategory === "all") allBtn.classList.add("mcphee-formality-selected");
+        filterBar.appendChild(allBtn);
+        presentCats.forEach(function (c) {
+          var btn = button(c.label + " (" + catCounts[c.id] + ")", "mcphee-filter-pill", function () {
+            activeCategory = activeCategory === c.id ? "all" : c.id;
+            render({ fromAction: true });
+          });
+          if (activeCategory === c.id) btn.classList.add("mcphee-formality-selected");
+          filterBar.appendChild(btn);
+        });
+        container.appendChild(filterBar);
+      }
+
+      var visibleRows = activeCategory === "all"
+        ? rows
+        : rows.filter(function (r) { return r.category === activeCategory; });
+      visibleRows.forEach(function (r) {
         wireRow(r);
         container.appendChild(r.el);
       });
-      rowMeta = rows;
+      rowMeta = visibleRows;
       lastPanelCaretWord = panelCaretWordKey();
 
       var dictLine = document.createElement("div");

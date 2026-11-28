@@ -53,6 +53,13 @@
 .mcphee-ce-box-obscure { background: rgba(213, 239, 213, 0.55); }
 .mcphee-ce-box-culture { background: rgba(201, 236, 234, 0.55); }
 .mcphee-ce-box-caps { background: rgba(227, 232, 184, 0.55); }
+.mcphee-ce-origin-oe { background: rgba(254, 243, 199, 0.55); }
+.mcphee-ce-origin-on { background: rgba(253, 230, 138, 0.55); }
+.mcphee-ce-origin-gm { background: rgba(254, 215, 170, 0.55); }
+.mcphee-ce-origin-fr { background: rgba(219, 234, 254, 0.55); }
+.mcphee-ce-origin-la { background: rgba(224, 231, 255, 0.55); }
+.mcphee-ce-origin-gr { background: rgba(209, 250, 229, 0.55); }
+.mcphee-ce-origin-ot { background: rgba(243, 232, 255, 0.55); }
 
 .mcphee-ce-box-hover {
   background: #ffb020;

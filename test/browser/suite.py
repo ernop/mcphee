@@ -737,6 +737,20 @@ def main():
         ok(after_region == "if I",
            f"Control tap rewrites i fi as the local pair if I ({after_region!r})")
 
+        # --- Viterbi contextual Control-tap and spelling-only boundary ---
+        for before_txt, want_txt, label in (
+            ("I am going ot sleep.", "I am going to sleep.", "bigram context fixes 'going ot sleep'"),
+            ("She went out ot town.", "She went out of town.", "bigram context fixes 'out ot town'"),
+            ("We met inthemiddle of the road.", "We met in the middle of the road.", "Viterbi splits 'inthemiddle'"),
+            ("He  walked in japanese style.", "He  walked in japanese style.", "Control tap stays spelling-only"),
+        ):
+            set_text_and_settle(page, before_txt)
+            page.locator(".mcphee-textarea").focus()
+            page.keyboard.press("Control")
+            page.wait_for_timeout(500)
+            got_txt = page.evaluate("document.querySelector('.mcphee-textarea').value")
+            ok(got_txt == want_txt, f"Control tap: {label} ({got_txt!r})")
+
         # --- first suggestion buttons share a vertical line ---
         set_text_and_settle(page, "teh cat. wierd dog. recieve mail.")
         align = page.evaluate("""() => {
@@ -781,7 +795,7 @@ def main():
         ok(page.locator(".mcphee-caps-verdict").inner_text() == "mixed",
            "mixed text reads as mixed")
         percents = page.locator(".mcphee-caps-style .mcphee-caps-percent").all_inner_texts()
-        ok(percents == ["71%", "25%"], f"each style shows its match percent ({percents})")
+        ok(percents == ["71%", "57%", "25%"], f"each style shows its match percent ({percents})")
         ok(page.locator(".mcphee-panel-word-caps").count() == 2,
            "the minority start and the minority gap each get a caps row")
 
@@ -826,6 +840,79 @@ def main():
         page.wait_for_timeout(600)
         ok(ta_value() == "The dog sat. The cat ran. The bird flew. Then it rained.",
            f"the row's fix applies the majority form ({ta_value()!r})")
+
+        # --- traditional (2 sp) global sentence-gap conversion + undo ---
+        set_text_and_settle(page, "The dog sat. The cat ran. Then it rained.")
+        caps_btn(".mcphee-caps-style:has-text('traditional (2 sp)')", "apply all").click()
+        page.wait_for_timeout(500)
+        ok(ta_value() == "The dog sat.  The cat ran.  Then it rained.",
+           f"traditional (2 sp) converts sentence gaps to two spaces ({ta_value()!r})")
+        caps_btn(".mcphee-caps-head", "undo").click()
+        page.wait_for_timeout(500)
+        ok(ta_value() == "The dog sat. The cat ran. Then it rained.",
+           f"undo reverses traditional (2 sp) conversion ({ta_value()!r})")
+
+        # --- issue-category filter bar ---
+        set_text_and_settle(page, "teh cat sat in japanese style  today.")
+        ok(page.locator(".mcphee-filter-bar").count() == 1, "category filter bar shows with 2+ issue categories")
+        page.locator(".mcphee-filter-pill", has_text="spelling").click()
+        page.wait_for_timeout(300)
+        ok(page.locator(".mcphee-panel-word-misspelled").count() == 1
+           and page.locator(".mcphee-panel-word-culture").count() == 0
+           and page.locator(".mcphee-panel-word-doublespace").count() == 0,
+           "spelling filter pill hides non-spelling rows")
+        page.locator(".mcphee-filter-pill", has_text="all").click()
+        page.wait_for_timeout(300)
+        ok(page.locator(".mcphee-panel-word-misspelled").count() == 1
+           and page.locator(".mcphee-panel-word-culture").count() == 1
+           and page.locator(".mcphee-panel-word-doublespace").count() == 1,
+           "all filter pill restores every category row")
+
+        # --- word-origins block, toggleable overlay, family chips, Anglo-Saxon swap ---
+        warnings.clear()
+        set_text_and_settle(page, "The teh house will commence democracy to protect liberty.")
+        ok(page.locator(".mcphee-origins").count() == 1, "origins block renders when originsUrl is loaded")
+        ok("% Germanic" in page.locator(".mcphee-origins-summary").inner_text(),
+           "origins summary reports Germanic share")
+        ok(page.evaluate("document.querySelectorAll('.mcphee-backdrop .mcphee-mark-origin').length") == 0,
+           "origin overlay marks stay off by default")
+
+        page.locator(".mcphee-origins-toggle").click()
+        page.wait_for_timeout(700)
+        orig_marks = page.evaluate("""() => ({
+            oe: document.querySelectorAll('.mcphee-backdrop .mcphee-mark-origin-oe').length,
+            fr: document.querySelectorAll('.mcphee-backdrop .mcphee-mark-origin-fr').length,
+            gr: document.querySelectorAll('.mcphee-backdrop .mcphee-mark-origin-gr').length,
+            miss: [...document.querySelectorAll('.mcphee-backdrop .mcphee-mark-misspelled')].map(m => m.textContent),
+            vis: getComputedStyle(document.querySelector('.mcphee-backdrop')).visibility,
+        })""")
+        ok(orig_marks["oe"] >= 2 and orig_marks["fr"] >= 2 and orig_marks["gr"] >= 1
+           and "teh" in orig_marks["miss"] and orig_marks["vis"] == "visible"
+           and not any("integrity" in w for w in warnings),
+           f"origin overlay paints family marks without overwriting spelling marks ({orig_marks})")
+
+        page.locator(".mcphee-origin-chip-fr").click()
+        page.wait_for_timeout(500)
+        fr_only = page.evaluate("""() => ({
+            oe: document.querySelectorAll('.mcphee-backdrop .mcphee-mark-origin-oe').length,
+            fr: document.querySelectorAll('.mcphee-backdrop .mcphee-mark-origin-fr').length,
+        })""")
+        ok(fr_only["fr"] >= 2 and fr_only["oe"] == 0,
+           f"clicking French chip filters overlay marks to French only ({fr_only})")
+        page.locator(".mcphee-origin-chip", has_text="all").click()
+        page.wait_for_timeout(500)
+
+        commence_row = page.locator(".mcphee-origin-row", has_text="commence").first
+        commence_row.locator(".mcphee-panel-suggestion", has_text="begin").click()
+        page.wait_for_timeout(600)
+        ok(ta_value() == "The teh house will begin democracy to protect liberty.",
+           f"clicking Anglo-Saxon alternative replaces commence with begin ({ta_value()!r})")
+        ok(not any("integrity" in w for w in warnings), "no integrity warnings after origin replacement")
+
+        page.locator(".mcphee-origins-toggle").click()
+        page.wait_for_timeout(400)
+        ok(page.evaluate("document.querySelectorAll('.mcphee-backdrop .mcphee-mark-origin').length") == 0,
+           "toggling origin overlay off clears origin marks cleanly")
 
         # --- formality chooser updates the overlay and causes zero layout shift ---
         set_text_and_settle(page, "Helbro went to japanese temple without end")
@@ -960,10 +1047,12 @@ def main():
         ce_state = ext_page.evaluate("""() => ({
             misspelledBoxes: document.querySelectorAll('.mcphee-ce-box-misspelled').length,
             capsBoxes: document.querySelectorAll('.mcphee-ce-box-caps').length,
+            originsBlock: document.querySelectorAll('.mcphee-origins').length,
             dockWidth: document.querySelector('.mcphee-ext-dock')?.getBoundingClientRect().width || 0,
         })""")
         ok(ce_state["misspelledBoxes"] >= 1, f"extension highlights contenteditable misspellings ({ce_state})")
         ok(ce_state["capsBoxes"] >= 1, f"extension renders khaki caps highlight on contenteditable ({ce_state})")
+        ok(ce_state["originsBlock"] == 1, f"extension loads word-origin block in inline dock ({ce_state})")
         ok(ce_state["dockWidth"] >= 380, f"extension inline dock is wide enough for rows ({ce_state['dockWidth']}px)")
 
         # Hard submit guard blocks Post click while misspelled word exists

@@ -96,6 +96,8 @@
       affUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.aff"),
       dicUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.dic"),
       freqUrl: api.runtime.getURL("vendor/wordfreq/en-30k.txt"),
+      bigramUrl: api.runtime.getURL("vendor/wordfreq/en-bigrams.txt"),
+      originsUrl: api.runtime.getURL("vendor/etymology/en-origins.txt"),
       profile: "standard",
       customDictStorageKey: "__mcphee_spelling_unused__",
       exclude: WEB_EXCLUDES,

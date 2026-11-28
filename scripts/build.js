@@ -32,6 +32,8 @@ const footer = [
   "    profiles: PROFILES,",
   "    checkers: CHECKER_CATALOG,",
   "    capsStyles: CAPS_STYLES,",
+  "    originFamilies: ORIGIN_META,",
+  "    originGroups: ORIGIN_GROUPS,",
   "    Checker: Checker,",
   "    bindControlTap: bindControlTap,",
   "    applyEdits: applyEdits,",
