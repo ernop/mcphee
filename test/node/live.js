@@ -8,7 +8,7 @@ const sandbox = H.makeSandbox();
 
 function checkBackward(checker, before, want, label) {
   const o = H.fromNotation(before);
-  const ta = H.fakeTextarea(o.text, o.caret);
+  const ta = sandbox.fakeTextarea(o.text, o.caret);
   const result = checker.applyNearestBackwardFix(ta);
   H.eq(H.toNotation(ta.value, ta.selectionStart), want, label);
   return result;
@@ -70,7 +70,7 @@ async function main() {
     "Control-tap cleans up the local region around fi, not fi alone");
   H.ok(rFi.applied && rFi.to === "if I", "Control-tap reports if I");
   const oCaret = H.fromNotation("i fi|");
-  const taCaret = H.fakeTextarea(oCaret.text, oCaret.caret);
+  const taCaret = sandbox.fakeTextarea(oCaret.text, oCaret.caret);
   checker.applyNearestBackwardFix(taCaret, { caret: oCaret.caret });
   H.eq(H.toNotation(taCaret.value, taCaret.selectionStart), "if I|",
     "Control-tap still rewrites i fi when analyze opts carry a caret");
@@ -99,7 +99,7 @@ async function main() {
     "nearest behind the caret is the later misspelling, not the earlier one");
   H.ok(first.applied && first.from === "wierd", "first tap took wierd");
 
-  const ta = H.fakeTextarea("teh cat sat. weird", "teh cat sat. weird".length);
+  const ta = sandbox.fakeTextarea("teh cat sat. weird", "teh cat sat. weird".length);
   const again = checker.applyNearestBackwardFix(ta);
   H.ok(again.applied && again.from === "teh",
     "a subsequent backward fix walks to the earlier misspelling");

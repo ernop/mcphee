@@ -1,4 +1,5 @@
-// personalize-spelling-mcphee content script.
+// personalized-spelling content script (checking, highlighting, and optional
+// hard submit-blocking per allowed form).
 // Field text is unread until that field has been allowed. Dictionary files
 // are fetched only after at least one allowed field exists on this origin.
 (function () {
@@ -13,8 +14,9 @@
 
   var checker = null;
   var checkerLoading = null;
-  var targets = [];
+  var targets = [];         // [{ field, note, created, guardButton? }]
   var enabled = true;
+  var remoteUrl = "";
   var mounts = [];
   var mounting = {};
   var observer = null;
@@ -22,6 +24,19 @@
   var posBound = false;
 
   var EDITABLE_SEL = 'textarea, input[type="text"], input[type="search"], input[type="email"], input[type="url"], input:not([type]), [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]';
+  var BUTTONISH_SEL = 'button, input[type="submit"], input[type="button"], [role="button"], a';
+
+  // Exclusions for web prose: explicit URLs, www domains, plausible web
+  // domains with common TLDs, email addresses, @handles, and #hashtags.
+  // Deliberately avoids bare foo.bar matching so missing spaces after a period
+  // (such as "hello.teh") remain checked.
+  var WEB_EXCLUDES = [
+    /\bhttps?:\/\/[^\s<>()]+/gi,
+    /\bwww\.[^\s<>()]+/gi,
+    /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|org|net|edu|gov|io|co|ai|dev|app|gg|tv|me|uk|de|jp|fr|ca|au|info|biz|xyz|news|substack|localhost)(?:\/[^\s<>()]*)?\b/gi,
+    /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
+    /[@#][\w']+/g,
+  ];
 
   function normalizeUi(raw) {
     var next = raw && typeof raw === "object" ? raw : {};
@@ -36,11 +51,13 @@
       "mcphee_spelling_targets",
       "mcphee_spelling_enabled",
       "mcphee_spelling_ui",
+      "mcphee_remote_url",
     ]).then(function (data) {
       var all = data.mcphee_spelling_targets || {};
       targets = all[origin] || [];
       enabled = data.mcphee_spelling_enabled !== false;
       ui = normalizeUi((data.mcphee_spelling_ui || {})[origin]);
+      remoteUrl = typeof data.mcphee_remote_url === "string" ? data.mcphee_remote_url.trim() : "";
       syncMounts();
     });
   }
@@ -62,62 +79,73 @@
     });
   }
 
+  function syncExtensionWordLists(ch) {
+    api.storage.local.set({
+      mcphee_dict: Array.from(ch.customWords).sort(),
+      mcphee_ignored: Array.from(ch.ignoredWords).sort(),
+      mcphee_notrare: Array.from(ch.notRareWords).sort(),
+    });
+  }
+
   function ensureChecker() {
     if (checker) return Promise.resolve(checker);
     if (checkerLoading) return checkerLoading;
+    var createOpts = {
+      affUrl: api.runtime.getURL("vendor/typo/en_US.aff"),
+      dicUrl: api.runtime.getURL("vendor/typo/en_US.dic"),
+      affUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.aff"),
+      dicUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.dic"),
+      freqUrl: api.runtime.getURL("vendor/wordfreq/en-30k.txt"),
+      profile: "standard",
+      customDictStorageKey: "__mcphee_spelling_unused__",
+      exclude: WEB_EXCLUDES,
+      autoSync: false,
+    };
+    if (remoteUrl) {
+      createOpts.remote = {
+        url: remoteUrl,
+        credentials: "include",
+        onSync: function () {
+          if (!checker) return;
+          syncExtensionWordLists(checker);
+          mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
+        },
+      };
+    }
     checkerLoading = Promise.all([
-      McPhee.create({
-        affUrl: api.runtime.getURL("vendor/typo/en_US.aff"),
-        dicUrl: api.runtime.getURL("vendor/typo/en_US.dic"),
-        affUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.aff"),
-        dicUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.dic"),
-        freqUrl: api.runtime.getURL("vendor/wordfreq/en-30k.txt"),
-        profile: "standard",
-        customDictStorageKey: "__mcphee_spelling_unused__",
-        exclude: [
-          /\bhttps?:\/\/\S+/gi,
-          /\b[\w-]+(?:\.[\w-]+)+(?:\/\S*)?/g,
-          /[@#][\w']+/g,
-        ],
-      }),
-      api.storage.local.get("mcphee_dict"),
+      McPhee.create(createOpts),
+      api.storage.local.get(["mcphee_dict", "mcphee_ignored", "mcphee_notrare"]),
     ]).then(function (results) {
       checker = results[0];
-      checker.customWords = new Set((results[1].mcphee_dict || []).map(function (w) {
+      var stored = results[1] || {};
+      checker.customWords = new Set((stored.mcphee_dict || []).map(function (w) {
+        return String(w).toLowerCase();
+      }));
+      checker.ignoredWords = new Set((stored.mcphee_ignored || []).map(function (w) {
+        return String(w).toLowerCase();
+      }));
+      checker.notRareWords = new Set((stored.mcphee_notrare || []).map(function (w) {
         return String(w).toLowerCase();
       }));
       checker.saveCustomDict = function () {
         api.storage.local.set({ mcphee_dict: Array.from(checker.customWords).sort() });
       };
+      checker.saveIgnoredWords = function () {
+        api.storage.local.set({ mcphee_ignored: Array.from(checker.ignoredWords).sort() });
+      };
+      checker.saveNotRareWords = function () {
+        api.storage.local.set({ mcphee_notrare: Array.from(checker.notRareWords).sort() });
+      };
+      if (checker.remote) checker.syncRemote();
       return checker;
+    }).catch(function (err) {
+      checkerLoading = null;
+      throw err;
     });
     return checkerLoading;
   }
 
-  function detachAll() {
-    mounts.slice().forEach(function (m) { m.detach(); });
-    mounts = [];
-  }
-
-  function findMounted(selector) {
-    for (var i = 0; i < mounts.length; i++) {
-      if (mounts[i].selector === selector) return mounts[i];
-    }
-    return null;
-  }
-
-  function mountField(el, selector) {
-    if (findMounted(selector) && findMounted(selector).el === el) return;
-    if (mounting[selector]) return;
-    var existing = findMounted(selector);
-    if (existing) existing.detach();
-    mounting[selector] = true;
-    try {
-      mountFieldBody(el, selector);
-    } finally {
-      delete mounting[selector];
-    }
-  }
+  // ---------- mounts and positioning ----------
 
   function positionAll() {
     mounts.forEach(function (m) { if (m.position) m.position(); });
@@ -128,6 +156,62 @@
     posBound = true;
     window.addEventListener("scroll", positionAll, true);
     window.addEventListener("resize", positionAll);
+  }
+
+  function unbindPositionIfIdle() {
+    if (!posBound || mounts.length) return;
+    posBound = false;
+    window.removeEventListener("scroll", positionAll, true);
+    window.removeEventListener("resize", positionAll);
+  }
+
+  function detachAll() {
+    mounts.slice().forEach(function (m) { m.detach(); });
+    mounts = [];
+    unbindPositionIfIdle();
+  }
+
+  function findMounted(selector) {
+    for (var i = 0; i < mounts.length; i++) {
+      if (mounts[i].selector === selector) return mounts[i];
+    }
+    return null;
+  }
+
+  function isVisibleElement(el) {
+    if (!el || !el.isConnected) return false;
+    var r = el.getBoundingClientRect();
+    return r.width >= 2 && r.height >= 2;
+  }
+
+  function queryBestField(selector) {
+    var list;
+    try { list = document.querySelectorAll(selector); } catch (err) { return null; }
+    if (!list.length) return null;
+    if (list.length === 1) return list[0];
+    var active = document.activeElement;
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] === active || (list[i].contains && list[i].contains(active))) {
+        return list[i];
+      }
+    }
+    for (i = 0; i < list.length; i++) {
+      if (isVisibleElement(list[i])) return list[i];
+    }
+    return list[0];
+  }
+
+  function mountField(el, selector) {
+    var existing = findMounted(selector);
+    if (existing && existing.el === el) return;
+    if (mounting[selector]) return;
+    if (existing) existing.detach();
+    mounting[selector] = true;
+    try {
+      mountFieldBody(el, selector);
+    } finally {
+      delete mounting[selector];
+    }
   }
 
   function applyAllChrome() {
@@ -182,14 +266,34 @@
       toggle.style.top = Math.min(window.innerHeight - 26, Math.max(0, r.top)) + "px";
       if (off || isCollapsed() || ui.mode !== "inline") return;
       var gap = 28;
-      var w = 340;
-      var left = r.right + gap;
-      if (left + w > window.innerWidth - 8) left = r.left - gap - w;
-      if (left < 8) left = Math.max(8, window.innerWidth - w - 8);
-      panelWrap.style.left = left + "px";
-      panelWrap.style.top = Math.max(8, Math.min(r.top, window.innerHeight - 80)) + "px";
-      panelWrap.style.height = Math.min(Math.max(r.height, 240), window.innerHeight - 16) + "px";
-      panelWrap.style.width = w + "px";
+      var availRight = window.innerWidth - r.right - gap - 8;
+      var availLeft = r.left - gap - 8;
+      var minSide = 280;
+      var maxW = 430;
+      if (availRight >= minSide || availLeft >= minSide) {
+        var onRight = availRight >= availLeft;
+        var w = Math.min(maxW, Math.floor(onRight ? availRight : availLeft));
+        var left = onRight ? r.right + gap : r.left - gap - w;
+        panelWrap.style.left = left + "px";
+        panelWrap.style.top = Math.max(8, Math.min(r.top, window.innerHeight - 80)) + "px";
+        panelWrap.style.height = Math.min(Math.max(r.height, 260), window.innerHeight - 16) + "px";
+        panelWrap.style.width = w + "px";
+      } else {
+        var belowTop = r.bottom + 56;
+        var belowRoom = window.innerHeight - belowTop - 8;
+        var wBelow = Math.min(Math.max(r.width, 340), maxW, window.innerWidth - 16);
+        var leftBelow = Math.max(8, Math.min(r.left, window.innerWidth - wBelow - 8));
+        panelWrap.style.left = leftBelow + "px";
+        panelWrap.style.width = wBelow + "px";
+        if (belowRoom >= 160) {
+          panelWrap.style.top = belowTop + "px";
+          panelWrap.style.height = Math.min(320, belowRoom) + "px";
+        } else {
+          var hAbove = Math.min(300, Math.max(140, r.top - 16));
+          panelWrap.style.top = Math.max(8, r.top - hAbove - 8) + "px";
+          panelWrap.style.height = hAbove + "px";
+        }
+      }
     }
 
     function applyChrome() {
@@ -252,6 +356,7 @@
         toggle.remove();
         panelWrap.remove();
         mounts = mounts.filter(function (m) { return m !== mount; });
+        unbindPositionIfIdle();
       },
     };
     mounts.push(mount);
@@ -265,8 +370,7 @@
     ensureChecker().then(function () {
       if (!enabled) return;
       targets.forEach(function (rule) {
-        var el = null;
-        try { el = document.querySelector(rule.field); } catch (err) { el = null; }
+        var el = queryBestField(rule.field);
         if (!el || !el.isConnected) {
           var mounted = findMounted(rule.field);
           if (mounted) mounted.detach();
@@ -280,12 +384,13 @@
         var still = targets.some(function (t) { return t.field === m.selector; });
         if (!still) m.detach();
       });
-      if (bannerEl && mounts.length) {
+      if (bannerEl && mounts.length && teach.justAllowed) {
+        teach.justAllowed = false;
         banner("Allowed — personalized-spelling will check this form.");
         setTimeout(removeBanner, 3000);
       }
     }).catch(function (err) {
-      console.error("McPhee spelling:", err);
+      console.error("personalized-spelling:", err);
       banner("personalized-spelling could not start on this form.");
     });
   }
@@ -303,9 +408,155 @@
     observer.observe(document.documentElement, { childList: true, subtree: true });
   }
 
-  // ---------- teaching ----------
+  // ---------- hard-blocking submit guard (per allowed form) ----------
 
-  var teach = { active: false, hovered: null };
+  function rawFieldText(field) {
+    if (Editable.isTextareaLike(field)) return field.value || "";
+    return Editable.serialize(field).text;
+  }
+
+  function commonAncestorDepth(a, b) {
+    var ancestors = new Set();
+    var node = a;
+    while (node) { ancestors.add(node); node = node.parentElement; }
+    var depth = 0;
+    node = b;
+    while (node) {
+      if (ancestors.has(node)) {
+        var fromRoot = 0;
+        var p = node;
+        while (p) { fromRoot++; p = p.parentElement; }
+        return fromRoot;
+      }
+      depth++;
+      node = node.parentElement;
+    }
+    return -1;
+  }
+
+  // Picks the matching editable closest to the clicked submit button (same
+  // form/dialog), preferring visible non-empty boxes so a hidden timeline
+  // composer can never shadow an open reply modal.
+  function resolveGuardedField(selector, anchorEl) {
+    var list;
+    try { list = Array.prototype.slice.call(document.querySelectorAll(selector)); }
+    catch (err) { return null; }
+    if (!list.length) return null;
+    if (list.length === 1) return list[0];
+    var visible = list.filter(isVisibleElement);
+    var pool = visible.length ? visible : list;
+    if (anchorEl) {
+      var best = null;
+      var bestDepth = -1;
+      pool.forEach(function (el) {
+        var d = commonAncestorDepth(el, anchorEl);
+        if (d > bestDepth) { bestDepth = d; best = el; }
+      });
+      if (best) return best;
+    }
+    var nonEmpty = pool.find(function (el) { return rawFieldText(el).trim().length > 0; });
+    return nonEmpty || pool[0];
+  }
+
+  function blockEvent(event) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    event.stopPropagation();
+  }
+
+  function guardMisspellings(text) {
+    return checker.analyze(text, { profile: "casual" }).filter(function (issue) {
+      return issue.classification === "misspelled";
+    });
+  }
+
+  // Hard block with no override or escape hatch. Fails closed while the
+  // dictionary is still parsing.
+  function checkGuard(rule, event, fieldOverride) {
+    if (!checker) {
+      ensureChecker();
+      blockEvent(event);
+      showLoadingToast();
+      return true;
+    }
+    var field = fieldOverride || resolveGuardedField(rule.field, event.target);
+    if (!field) return false;
+    var text = rawFieldText(field);
+    if (!text.trim()) return false;
+    var issues = guardMisspellings(text);
+    if (!issues.length) return false;
+    blockEvent(event);
+    showGuardToast(issues);
+    return true;
+  }
+
+  var toastEl = null;
+  var toastTimer = null;
+
+  function removeToast() {
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+    if (toastEl) { toastEl.remove(); toastEl = null; }
+  }
+
+  function showGuardToast(issues) {
+    removeToast();
+    var seen = new Set();
+    var words = [];
+    issues.forEach(function (issue) {
+      var w = issue.value.toLowerCase();
+      if (!seen.has(w)) { seen.add(w); words.push(issue.value); }
+    });
+
+    toastEl = document.createElement("div");
+    toastEl.className = "mcphee-guard-toast";
+
+    var head = document.createElement("div");
+    head.className = "mcphee-guard-toast-head";
+    head.textContent = "personalized-spelling blocked this — " + words.length
+      + " misspelled word" + (words.length === 1 ? "" : "s");
+    toastEl.appendChild(head);
+
+    words.slice(0, 8).forEach(function (word) {
+      var row = document.createElement("div");
+      row.className = "mcphee-guard-toast-row";
+      var name = document.createElement("span");
+      name.className = "mcphee-guard-toast-word";
+      name.textContent = word;
+      var add = document.createElement("button");
+      add.type = "button";
+      add.className = "mcphee-guard-toast-btn";
+      add.textContent = "+ dict";
+      add.addEventListener("click", function (ev) {
+        ev.stopPropagation();
+        checker.addCustomWord(word);
+        row.remove();
+        mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
+      });
+      row.append(name, add);
+      toastEl.appendChild(row);
+    });
+
+    var foot = document.createElement("div");
+    foot.className = "mcphee-guard-toast-foot";
+    foot.textContent = "Fix them or add to dictionary — the button stays blocked until the text is clean.";
+    toastEl.appendChild(foot);
+
+    document.documentElement.appendChild(toastEl);
+    toastTimer = setTimeout(removeToast, 8000);
+  }
+
+  function showLoadingToast() {
+    removeToast();
+    toastEl = document.createElement("div");
+    toastEl.className = "mcphee-guard-toast mcphee-guard-toast-loading";
+    toastEl.textContent = "personalized-spelling dictionary is still loading — try again in a second.";
+    document.documentElement.appendChild(toastEl);
+    toastTimer = setTimeout(removeToast, 3000);
+  }
+
+  // ---------- teaching (allow form, or teach submit guard for an allowed form) ----------
+
+  var teach = { active: false, mode: null, targetIndex: -1, hovered: null, justAllowed: false };
   var bannerEl = null;
 
   function banner(text) {
@@ -321,9 +572,16 @@
     if (bannerEl) { bannerEl.remove(); bannerEl = null; }
   }
 
-  function startTeach() {
-    teach = { active: true, hovered: null };
+  function startTeachForm() {
+    teach = { active: true, mode: "form", targetIndex: -1, hovered: null, justAllowed: false };
     banner("Click the form input personalized-spelling may see (Esc cancels)");
+    document.addEventListener("mouseover", onTeachHover, true);
+  }
+
+  function startTeachGuard(index) {
+    if (index < 0 || index >= targets.length) return;
+    teach = { active: true, mode: "guard", targetIndex: index, hovered: null, justAllowed: false };
+    banner("Click the submit / post button to block when this form has misspellings (Esc cancels)");
     document.addEventListener("mouseover", onTeachHover, true);
   }
 
@@ -331,6 +589,8 @@
     clearHover();
     document.removeEventListener("mouseover", onTeachHover, true);
     teach.active = false;
+    teach.mode = null;
+    teach.targetIndex = -1;
     if (message) {
       banner(message);
       setTimeout(removeBanner, 3000);
@@ -359,6 +619,18 @@
     event.stopImmediatePropagation();
     event.stopPropagation();
     clearHover();
+
+    if (teach.mode === "guard") {
+      var target = targets[teach.targetIndex];
+      if (!target) { endTeach("Cancelled."); return; }
+      var button = (event.target && event.target.closest && event.target.closest(BUTTONISH_SEL)) || event.target;
+      target.guardButton = selectorFor(button);
+      saveTargets();
+      ensureChecker();
+      endTeach("Submit guard saved — this button now refuses misspelled text.");
+      return;
+    }
+
     var field = event.target && event.target.closest && event.target.closest(EDITABLE_SEL);
     if (!field || !Editable.isEditable(field)) {
       banner("That doesn't look like a form input — click the box you write in (Esc cancels)");
@@ -375,6 +647,7 @@
       saveTargets();
     }
     endTeach(null);
+    teach.justAllowed = true;
     banner("Allowed — loading personalized-spelling…");
     watchDom();
     syncMounts();
@@ -426,22 +699,57 @@
   }
 
   function onClick(event) {
-    if (teach.active) onTeachClick(event);
+    if (teach.active) { onTeachClick(event); return; }
+    if (!enabled || !targets.length) return;
+    if (!event.target || !event.target.closest) return;
+    for (var i = 0; i < targets.length; i++) {
+      var rule = targets[i];
+      if (!rule.guardButton) continue;
+      if (event.target.closest(rule.guardButton)) {
+        if (checkGuard(rule, event, null)) return;
+      }
+    }
   }
 
   function onKeydown(event) {
-    if (teach.active && event.key === "Escape") endTeach("Cancelled.");
+    if (teach.active) {
+      if (event.key === "Escape") endTeach("Cancelled.");
+      return;
+    }
+    if (!enabled || !targets.length) return;
+    if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+    if (!event.target || !event.target.closest) return;
+    for (var i = 0; i < targets.length; i++) {
+      var rule = targets[i];
+      if (!rule.guardButton) continue;
+      var field = event.target.closest(rule.field);
+      if (field) {
+        if (checkGuard(rule, event, field)) return;
+      }
+    }
   }
 
+  // ---------- messages and storage listeners ----------
+
   api.runtime.onMessage.addListener(function (message, sender, sendResponse) {
-    if (message && message.type === "mcphee-spelling-ping") {
+    if (!message) return false;
+    if (message.type === "mcphee-spelling-ping") {
       sendResponse({ ok: true });
-    } else if (message && message.type === "mcphee-spelling-teach") {
-      startTeach();
+    } else if (message.type === "mcphee-spelling-teach") {
+      startTeachForm();
       sendResponse({ ok: true });
-    } else if (message && message.type === "mcphee-spelling-state") {
+    } else if (message.type === "mcphee-spelling-teach-guard") {
+      startTeachGuard(message.index);
+      sendResponse({ ok: true });
+    } else if (message.type === "mcphee-spelling-remove-guard") {
+      if (targets[message.index]) delete targets[message.index].guardButton;
+      saveTargets().then(function () {
+        sendResponse({ ok: true, targets: targets });
+      });
+      return true;
+    } else if (message.type === "mcphee-spelling-state") {
       sendResponse({ origin: origin, targets: targets, enabled: enabled });
-    } else if (message && message.type === "mcphee-spelling-remove") {
+    } else if (message.type === "mcphee-spelling-remove") {
       targets.splice(message.index, 1);
       saveTargets().then(function () {
         syncMounts();
@@ -467,10 +775,41 @@
       ui = normalizeUi((changes.mcphee_spelling_ui.newValue || {})[origin]);
       applyAllChrome();
     }
+    if (changes.mcphee_remote_url) {
+      remoteUrl = typeof changes.mcphee_remote_url.newValue === "string"
+        ? changes.mcphee_remote_url.newValue.trim() : "";
+      if (checker) {
+        checker.remote = remoteUrl ? {
+          url: remoteUrl,
+          credentials: "include",
+          onSync: function () {
+            syncExtensionWordLists(checker);
+            mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
+          },
+        } : null;
+        if (checker.remote) checker.syncRemote();
+      }
+    }
+    var dictChanged = false;
     if (changes.mcphee_dict && checker) {
       checker.customWords = new Set((changes.mcphee_dict.newValue || []).map(function (w) {
         return String(w).toLowerCase();
       }));
+      dictChanged = true;
+    }
+    if (changes.mcphee_ignored && checker) {
+      checker.ignoredWords = new Set((changes.mcphee_ignored.newValue || []).map(function (w) {
+        return String(w).toLowerCase();
+      }));
+      dictChanged = true;
+    }
+    if (changes.mcphee_notrare && checker) {
+      checker.notRareWords = new Set((changes.mcphee_notrare.newValue || []).map(function (w) {
+        return String(w).toLowerCase();
+      }));
+      dictChanged = true;
+    }
+    if (dictChanged) {
       mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
     }
   });

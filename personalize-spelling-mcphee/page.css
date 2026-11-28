@@ -1,5 +1,5 @@
-/* Teach-mode and contenteditable highlight layer. Panel/overlay styles
-   come from mcphee.css, injected only after a form is allowed. */
+/* Teach-mode, contenteditable highlight layer, and submit-guard toast styles.
+   Core overlay and panel styles come from mcphee.css. */
 
 .mcphee-teach-hover {
   outline: 3px solid #4a90d9 !important;
@@ -52,6 +52,7 @@
 .mcphee-ce-box-echo { background: rgba(230, 217, 247, 0.55); }
 .mcphee-ce-box-obscure { background: rgba(213, 239, 213, 0.55); }
 .mcphee-ce-box-culture { background: rgba(201, 236, 234, 0.55); }
+.mcphee-ce-box-caps { background: rgba(227, 232, 184, 0.55); }
 
 .mcphee-ce-box-hover {
   background: #ffb020;
@@ -71,6 +72,7 @@
   cursor: pointer;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15);
 }
+
 .mcphee-ext-dock {
   position: fixed;
   z-index: 2147483646;
@@ -78,11 +80,13 @@
   box-sizing: border-box;
   padding: 10px;
   overflow: auto;
+  overflow-anchor: none;
   background: #fff !important;
   color: #111827 !important;
   border: 1px solid #d1d5db;
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
 }
+
 .mcphee-ext-dock-open {
   display: block;
 }
@@ -94,9 +98,69 @@
   background: #fff !important;
   color: #111827 !important;
   display: block;
+  overflow-anchor: none;
 }
+
 .mcphee-dock-side,
 .mcphee-panel {
   background: #fff !important;
   color: #111827 !important;
+}
+
+/* Submit-guard toast (hard block on guarded forms). */
+.mcphee-guard-toast {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 2147483647;
+  max-width: 360px;
+  background: #1f2430;
+  color: #f5f5f5;
+  border: 2px solid #e5484d;
+  border-radius: 8px;
+  padding: 12px 14px;
+  font: 13px/1.5 system-ui, sans-serif;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+}
+
+.mcphee-guard-toast-loading {
+  border-color: #d9a13f;
+}
+
+.mcphee-guard-toast-head {
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.mcphee-guard-toast-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.mcphee-guard-toast-word {
+  flex: 1;
+  color: #ff9a9e;
+  font-family: ui-monospace, monospace;
+}
+
+.mcphee-guard-toast-btn {
+  cursor: pointer;
+  font: 12px system-ui, sans-serif;
+  padding: 1px 8px;
+  border-radius: 4px;
+  border: 1px solid #666;
+  background: #2c3242;
+  color: #fff;
+}
+
+.mcphee-guard-toast-btn:hover {
+  background: #3a4155;
+}
+
+.mcphee-guard-toast-foot {
+  margin-top: 6px;
+  color: #aab;
+  font-size: 12px;
 }

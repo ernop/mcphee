@@ -642,6 +642,46 @@ Linked from [AGENTS.md](../AGENTS.md).
   Chromium; the fix for that is in the client. An empty textarea with a
   long placeholder also failed the check on every background poll.
 
+## 2026-11-28 — Modular `src/`, merged Firefox add-on, Control-tap isolation, space-error suggestions, and drift cleanup
+
+- Creator directed after a project review:
+  - Split `mcphee.js` authoring into focused modules under `src/` that build
+    into the single checked-in `mcphee.js` file (no bundler; `npm test`
+    checks that the built file matches `src/`).
+  - Combine the separate Guard extension (`extension/`) into
+    `personalized-spelling` (`personalize-spelling-mcphee/`) as one Firefox
+    add-on ("yes, combine them all. actualy too this would be great to fully
+    make it work!").
+  - Stop bare Control taps from firing during keyboard combinations
+    ("sometimes i hit ctrl to doa keyboard combination yet it's incorrectly
+    'corrected' a word it shou'dnlt have").
+  - Improve suggestion quality for extra spaces and missing spaces ("the
+    qualtiy of thesuggestions isn't ideal; per-word it's okay but if there
+    are extra or missing spaces, it's quite bad. it misses that other type
+    of error, you know?").
+  - Fix remaining jumpy UI elements ("right now there are still weird jumpy
+    elements").
+  - Fix wording and cross-copy drift (including stale pre-2026-08-05
+    descriptions), build the dictionary hub, and return afterward to
+    word-origin / Anglo-Saxon overlays and filtering quality.
+- Agent's implementation notes, not the creator's statements:
+  - Shipped in `3.13.0`: `src/01-constants.js` through `src/08-dock-guard.js`
+    built via `scripts/build.js`; reconciled the article-editor fork back
+    into canonical `mcphee`; fixed the panel formality chooser not updating
+    the overlay; added margin/origin alignment and origin-parity checking;
+    eliminated layout shift on formality selection, undo chip, and
+    post-action panel scroll; preserved textarea and window scroll on edits;
+    hardened `bindControlTap` (canceling on chords, uncertain IME events
+    without a physical Control code, pointer/wheel/clipboard/blur events,
+    and holds longer than 450 ms, while purging swallowed chord keys on
+    Control release); added complete edit-distance-1 discovery, missing-space
+    splits (`ofthe` → `of the`, `thecat` → `the cat`, `alot` → `a lot`),
+    and backward/forward/both-misspelled extra- and shifted-space fixes
+    (`beauti ful` → `beautiful`, `toget her` → `together`, `thec at` →
+    `the cat`); added optional `remote` dictionary hub sync for custom,
+    ignored, and not-rare word lists; merged per-form hard submit blocking
+    into `personalize-spelling-mcphee/` (`0.3.0`) and retired `extension/`.
+
 ## Earlier standing decisions (recorded 2026-08-02)
 
 - **Double spaces**: exactly two spaces after sentence-ending punctuation

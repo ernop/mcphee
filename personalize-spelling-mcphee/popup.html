@@ -3,16 +3,22 @@
 <head>
 <meta charset="utf-8">
 <style>
-  body { width: 320px; margin: 0; padding: 12px; font: 13px/1.5 system-ui, sans-serif; background: #1f2430; color: #f5f5f5; }
+  body { width: 340px; margin: 0; padding: 12px; font: 13px/1.5 system-ui, sans-serif; background: #1f2430; color: #f5f5f5; }
   h1 { font-size: 14px; margin: 0 0 10px; }
-  button { cursor: pointer; font: 13px system-ui; padding: 5px 12px; border-radius: 5px; border: 1px solid #666; background: #2c3242; color: #f5f5f5; }
+  button { cursor: pointer; font: 12px system-ui, sans-serif; padding: 5px 10px; border-radius: 5px; border: 1px solid #666; background: #2c3242; color: #fff; }
   button:hover { background: #3a4155; }
-  #teach { width: 100%; border-color: #4a90d9; font-weight: 600; margin-bottom: 10px; }
-  .row { display: flex; align-items: center; gap: 8px; padding: 4px 0; border-bottom: 1px solid #333a4c; }
-  .row .sel { flex: 1; font-family: ui-monospace, monospace; font-size: 11px; color: #9fb4d8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .row button { padding: 1px 8px; font-size: 12px; }
+  #teach { width: 100%; border-color: #4a90d9; font-weight: 600; font-size: 13px; margin-bottom: 10px; }
+  .row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid #333a4c; }
+  .row .sel { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 11px; color: #9fb4d8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row button { padding: 2px 7px; font-size: 11px; flex-shrink: 0; }
+  .guard-on { border-color: #e5484d; color: #fff; }
   label { display: flex; align-items: center; gap: 6px; margin: 10px 0 6px; }
   .muted { color: #8a93a8; font-size: 12px; }
+  .sync-box { margin-top: 8px; padding-top: 8px; border-top: 1px solid #333a4c; display: none; }
+  .sync-box.open { display: block; }
+  .sync-row { display: flex; gap: 6px; margin-top: 4px; }
+  .sync-row input { flex: 1; font: 12px ui-monospace, monospace; padding: 3px 6px; border-radius: 4px; border: 1px solid #555; background: #141820; color: #f5f5f5; }
+  .footer-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; gap: 8px; }
 </style>
 </head>
 <body>
@@ -22,7 +28,17 @@
   <div id="targets"></div>
   <label><input type="checkbox" id="enabled"> Enabled</label>
   <div id="privacy" class="muted">Only forms you allow are seen or checked. Nothing else changes.</div>
-  <div id="dict" class="muted"></div>
+  <div class="footer-bar">
+    <div id="dict" class="muted"></div>
+    <button id="sync-toggle" type="button">Sync</button>
+  </div>
+  <div id="sync-box" class="sync-box">
+    <div class="muted">Dictionary hub URL (optional)</div>
+    <div class="sync-row">
+      <input id="remote-url" type="url" placeholder="https://example.com/api/mcphee/dict/">
+      <button id="remote-save" type="button">Save</button>
+    </div>
+  </div>
   <script src="popup.js"></script>
 </body>
 </html>

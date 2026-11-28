@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "personalized-spelling",
-  "version": "0.2.1",
-  "description": "Apply personalized-spelling to form inputs you allow. Only those forms are seen or checked.",
+  "version": "0.3.0",
+  "description": "Apply personalized-spelling to form inputs you allow, with optional hard submit blocking on misspellings. Only those forms are seen or checked.",
   "icons": {
     "32": "icons/icon-32.png",
     "48": "icons/icon-48.png",

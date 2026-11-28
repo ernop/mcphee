@@ -1,5 +1,64 @@
 # McPhee changelog
 
+## 3.13.0 — 2026-11-28
+
+Modular source layout, reconciled canonical fixes, space-error suggestions,
+hardened Control-tap, jumpless panel updates, dictionary sync, and one unified
+Firefox add-on.
+
+- **Modular authoring (`src/` + `scripts/build.js`):** Split `mcphee.js` into
+  eight source modules (`src/01-constants.js` through `src/08-dock-guard.js`)
+  concatenated into the checked-in `mcphee.js` drop-in bundle via
+  `npm run build`. `npm test` checks that `mcphee.js` matches `src/`. Added
+  `scripts/sync-hosts.sh` to copy built assets verbatim to host folders.
+- **Reconciled editing and classification improvements:** Unicode-aware word
+  matching with NFC normalization, title-case and curly-apostrophe
+  preservation on replacements, minimal-span native-undo edits (`applyEdits`,
+  `caretAfterRewrite`, `applyWordReplacement`) with no silent `setRangeText`
+  fallback, Markdown trailing-space protection, merged multi-dictionary
+  suggestion caching, and stricter formal sentence-capitalization handling
+  (quotes, paragraphs, pronoun `I`, abbreviations).
+- **Space-error suggestions and complete edit-distance-1 discovery:** Added
+  missing-space 2- and 3-word splits (`ofthe` → `of the`, `thecat` → `the cat`,
+  `alot` → `a lot`), forward/backward/both-misspelled extra- and shifted-space
+  region fixes (`beauti ful` → `beautiful`, `toget her` → `together`,
+  `thec at` → `the cat`, `th ecat` → `the cat`, `abou t` → `about`), complete
+  edit-distance-1 generation (fixing words `typo-js` ranked badly or dropped,
+  filtering 1-letter non-words), and a 3-letter floor on the Capitalized-form
+  proper-noun probe so 2-letter typos like `th` stay misspelled rather than
+  matching chemical symbols. Manual region fixes no longer get overridden by
+  unrelated single-word guesses, and `COMMON_TYPOS` beats speculative region
+  rewrites (`to teh` → `to the`).
+- **Hardened Control-tap (`McPhee.bindControlTap`):** Added a 450 ms hold
+  ceiling, cancellation on chords/modifiers/pointer/wheel/clipboard/blur/input/
+  selection/visibility events, strict physical-Control checks for IME
+  `Process` events, and chord-key tracking so swallowed shortcut `keyup`
+  events cannot jam subsequent taps.
+- **UI stability and wiring fixes:** Switching formality in the panel now
+  updates the overlay controller's profile immediately; `.mcphee-formality-selected`
+  uses an inset box-shadow instead of a wider border (0 px layout shift); the
+  undo chip is sticky so rows stop bouncing; panel actions preserve panel and
+  textarea/window scroll positions; `attach()` mirrors sub-pixel textarea
+  position and `verifyIntegrity()` checks `originParity()` to catch CSS margin
+  drift; `localFix()` respects `ignoredWords`; `sectionRank()` skips disabled
+  checkers; `attachPanel()` preserves `config.checkers` and stops mutating
+  shared `Checker` thresholds; `dock()` forwards storage keys; `capitalization`
+  panel fixes target the clicked occurrence; `guardForm()` and `attachPanel()`
+  clean up listeners and timers on `detach()`; failed `freqUrl` loads fail
+  loudly instead of silently degrading; bounded caps slicing and binary-search
+  phrase overlap cut 8,001-word `analyze()` time roughly in thirds.
+- **Dictionary sync (`options.remote` + `syncRemote()`):** Syncs personal
+  words, ignored words, and not-rare words against a JSON endpoint using
+  commutative set union and an offline localStorage queue.
+- **Unified Firefox add-on (`personalize-spelling-mcphee/` v0.3.0):** Merged
+  McPhee Guard into `personalized-spelling` as an optional per-allowed-form
+  hard submit guard (`block submit` / `remove guard`) sharing one
+  `storage.local` dictionary (`mcphee_dict`, `mcphee_ignored`,
+  `mcphee_notrare`) plus an optional dictionary-hub sync URL, full caps
+  highlighting on `contenteditable`, fixed domain-exclusion false positives
+  (`hello.teh`), non-overlapping inline dock placement, and retired
+  `extension/`.
+
 ## 3.12.2 — 2026-11-02
 
 The integrity check no longer moves the page.

@@ -17,8 +17,33 @@ function renderTargets(state) {
     row.className = "row";
     var sel = document.createElement("span");
     sel.className = "sel";
-    sel.title = target.field;
+    sel.title = target.guardButton
+      ? target.field + "  ->  guarded: " + target.guardButton
+      : target.field;
     sel.textContent = target.note || target.field;
+
+    var guardBtn = document.createElement("button");
+    if (target.guardButton) {
+      guardBtn.textContent = "remove guard";
+      guardBtn.className = "guard-on";
+      guardBtn.title = "Guarded button: " + target.guardButton;
+      guardBtn.addEventListener("click", function () {
+        ensureTab().then(function () {
+          return api.tabs.sendMessage(activeTabId, { type: "mcphee-spelling-remove-guard", index: index });
+        }).then(function (result) {
+          renderTargets({ origin: state.origin, targets: result.targets });
+        });
+      });
+    } else {
+      guardBtn.textContent = "block submit";
+      guardBtn.title = "Teach which submit button to block while this form has misspellings";
+      guardBtn.addEventListener("click", function () {
+        ensureTab().then(function () {
+          return api.tabs.sendMessage(activeTabId, { type: "mcphee-spelling-teach-guard", index: index });
+        }).then(function () { window.close(); });
+      });
+    }
+
     var del = document.createElement("button");
     del.textContent = "remove";
     del.addEventListener("click", function () {
@@ -28,7 +53,8 @@ function renderTargets(state) {
         renderTargets({ origin: state.origin, targets: result.targets });
       });
     });
-    row.append(sel, del);
+
+    row.append(sel, guardBtn, del);
     box.appendChild(row);
   });
 }
@@ -81,12 +107,22 @@ document.getElementById("teach").addEventListener("click", function () {
     });
 });
 
-api.storage.local.get(["mcphee_spelling_enabled", "mcphee_dict"]).then(function (data) {
+api.storage.local.get(["mcphee_spelling_enabled", "mcphee_dict", "mcphee_remote_url"]).then(function (data) {
   document.getElementById("enabled").checked = data.mcphee_spelling_enabled !== false;
   document.getElementById("dict").textContent =
-    "Personal dictionary: " + (data.mcphee_dict || []).length + " words (shared with Guard in this browser).";
+    "Personal dictionary: " + (data.mcphee_dict || []).length + " words (shared across sites in this browser).";
+  document.getElementById("remote-url").value = data.mcphee_remote_url || "";
 });
 
 document.getElementById("enabled").addEventListener("change", function (event) {
   api.storage.local.set({ mcphee_spelling_enabled: event.target.checked });
+});
+
+document.getElementById("sync-toggle").addEventListener("click", function () {
+  document.getElementById("sync-box").classList.toggle("open");
+});
+
+document.getElementById("remote-save").addEventListener("click", function () {
+  var value = document.getElementById("remote-url").value.trim();
+  api.storage.local.set({ mcphee_remote_url: value });
 });

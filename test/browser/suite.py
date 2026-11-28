@@ -674,18 +674,39 @@ def main():
             ta.setSelectionRange(ta.value.length, ta.value.length);
             const opts = { bubbles: true, cancelable: true };
             window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({
-                key: 'Control', code: 'ControlRight', location: 2,
+                key: 'Control', code: 'ControlRight', location: 2, ctrlKey: true,
             }, opts)));
             window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({
-                key: 'Process', code: '',
+                key: 'Process', code: 'ControlRight', location: 2, ctrlKey: true,
             }, opts)));
             window.dispatchEvent(new KeyboardEvent('keyup', Object.assign({
-                key: 'Control', code: 'ControlRight', location: 2,
+                key: 'Control', code: 'ControlRight', location: 2, ctrlKey: false,
             }, opts)));
             return ta.value;
         }""")
         ok("teh" not in after_ime and "the cat" in after_ime,
-           f"Control tap still applies when IME injects Process ({after_ime!r})")
+           f"Control tap still applies when IME injects Process with physical Control code ({after_ime!r})")
+
+        set_text_and_settle(page, "The dog sat. teh cat ran.")
+        page.locator(".mcphee-textarea").focus()
+        after_uncertain_ime = page.evaluate("""() => {
+            const ta = document.querySelector('.mcphee-textarea');
+            ta.focus();
+            ta.setSelectionRange(ta.value.length, ta.value.length);
+            const opts = { bubbles: true, cancelable: true };
+            window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({
+                key: 'Control', code: 'ControlRight', location: 2, ctrlKey: true,
+            }, opts)));
+            window.dispatchEvent(new KeyboardEvent('keydown', Object.assign({
+                key: 'Process', code: '', ctrlKey: true,
+            }, opts)));
+            window.dispatchEvent(new KeyboardEvent('keyup', Object.assign({
+                key: 'Control', code: 'ControlRight', location: 2, ctrlKey: false,
+            }, opts)));
+            return ta.value;
+        }""")
+        ok(after_uncertain_ime == "The dog sat. teh cat ran.",
+           f"uncertain IME Process without physical Control code cancels tap ({after_uncertain_ime!r})")
 
         set_text_and_settle(page, "The dog sat. teh cat ran.")
         page.locator(".mcphee-textarea").focus()
@@ -806,7 +827,184 @@ def main():
         ok(ta_value() == "The dog sat. The cat ran. The bird flew. Then it rained.",
            f"the row's fix applies the majority form ({ta_value()!r})")
 
+        # --- formality chooser updates the overlay and causes zero layout shift ---
+        set_text_and_settle(page, "Helbro went to japanese temple without end")
+        first_row_y_before = page.locator(".mcphee-panel-item").first.bounding_box()["y"]
+        page.locator(".mcphee-formality-btn", has_text="casual").click()
+        page.wait_for_timeout(500)
+        casual_counts = page.evaluate("""() => ({
+            panelCulture: document.querySelectorAll('.mcphee-panel-word-culture').length,
+            markCulture: document.querySelectorAll('.mcphee-backdrop .mcphee-mark-culture').length,
+            panelUnknown: document.querySelectorAll('.mcphee-panel-word-unknown').length,
+            markUnknown: document.querySelectorAll('.mcphee-backdrop .mcphee-mark-unknown').length,
+        })""")
+        ok(casual_counts == {"panelCulture": 0, "markCulture": 0, "panelUnknown": 0, "markUnknown": 0},
+           f"clicking casual removes culture and unknown marks from overlay too ({casual_counts})")
+        page.locator(".mcphee-formality-btn", has_text="formal").click()
+        page.wait_for_timeout(500)
+        formal_counts = page.evaluate("""() => ({
+            panelPunct: document.querySelectorAll('.mcphee-panel-note').length,
+            markPunct: document.querySelectorAll('.mcphee-backdrop .mcphee-mark-punctuation').length,
+        })""")
+        ok(formal_counts == {"panelPunct": 1, "markPunct": 1},
+           f"clicking formal paints terminal punctuation mark in overlay too ({formal_counts})")
+        page.locator(".mcphee-formality-btn", has_text="normal").click()
+        page.wait_for_timeout(400)
+        first_row_y_after = page.locator(".mcphee-panel-item").first.bounding_box()["y"]
+        ok(abs(first_row_y_after - first_row_y_before) <= 1,
+           f"toggling formality does not shift panel layout ({first_row_y_before} -> {first_row_y_after})")
+
+        # --- textarea CSS margins never silently drift highlights ---
+        margin_style = page.add_style_tag(
+            content=".mcphee-textarea { margin-top: 20px !important; margin-left: 15px !important; }")
+        warnings.clear()
+        set_text_and_settle(page, "teh cat sat.")
+        margin_res = page.evaluate("""() => {
+            const ta = document.querySelector('.mcphee-textarea').getBoundingClientRect();
+            const bd = document.querySelector('.mcphee-backdrop').getBoundingClientRect();
+            return {
+                visibility: getComputedStyle(document.querySelector('.mcphee-backdrop')).visibility,
+                dx: Math.abs(ta.left - bd.left),
+                dy: Math.abs(ta.top - bd.top),
+            };
+        }""")
+        ok(margin_res["visibility"] == "visible" and margin_res["dx"] <= 1.5 and margin_res["dy"] <= 1.5
+           and not any("integrity" in w for w in warnings),
+           f"overlay tracks textarea CSS margins with zero drift ({margin_res})")
+        margin_style.evaluate("e => e.remove()")
+
+        # --- accepting a suggestion does not jump textarea or panel scroll ---
+        long_lines = "\n\n".join(
+            f"Paragraph {i}: the quiet river ran past the old mill."
+            + (" It had teh typo." if i in (2, 18, 35) else "")
+            for i in range(42))
+        set_text_and_settle(page, long_lines)
+        page.evaluate("""() => {
+            const ta = document.querySelector('.mcphee-textarea');
+            ta.focus();
+            ta.setSelectionRange(0, 0);
+            ta.scrollTop = 420;
+        }""")
+        page.wait_for_timeout(300)
+        scroll_before = page.evaluate("document.querySelector('.mcphee-textarea').scrollTop")
+        page.locator(".mcphee-panel-suggestion", has_text="the").first.click()
+        page.wait_for_timeout(500)
+        scroll_after = page.evaluate("document.querySelector('.mcphee-textarea').scrollTop")
+        ok(abs(scroll_after - scroll_before) <= 2,
+           f"accepting a suggestion preserves textarea scroll position ({scroll_before} -> {scroll_after})")
+
         browser.close()
+
+        # --- merged personalized-spelling extension testbed (contenteditable + submit guard) ---
+        ext_browser = p.chromium.launch()
+        ext_page = ext_browser.new_page(viewport={"width": 1280, "height": 800})
+        ext_errors = []
+        ext_page.on("pageerror", lambda e: ext_errors.append(str(e)))
+        ext_page.goto(f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/testbed.html")
+        ext_page.add_style_tag(url=f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/mcphee.css")
+        ext_page.add_style_tag(url=f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/page.css")
+        ext_page.evaluate(f"""() => {{
+            const store = {{
+                mcphee_spelling_enabled: true,
+                mcphee_dict: [],
+                mcphee_spelling_targets: {{
+                    [location.origin]: [{{
+                        field: '[data-testid="tweetTextarea_0"]',
+                        note: 'x.com composer',
+                        created: Date.now(),
+                        guardButton: '[data-testid="tweetButton"]',
+                    }}],
+                }},
+            }};
+            const changeListeners = [];
+            const msgListeners = [];
+            window.browser = {{
+                runtime: {{
+                    getURL: (p) => `http://127.0.0.1:{PORT}/personalize-spelling-mcphee/${{p}}`,
+                    onMessage: {{ addListener: (fn) => msgListeners.push(fn) }},
+                }},
+                storage: {{
+                    local: {{
+                        get: (keys) => {{
+                            const out = {{}};
+                            const list = Array.isArray(keys) ? keys : (typeof keys === 'string' ? [keys] : Object.keys(store));
+                            list.forEach(k => {{ if (k in store) out[k] = JSON.parse(JSON.stringify(store[k])); }});
+                            return Promise.resolve(out);
+                        }},
+                        set: (obj) => {{
+                            const changes = {{}};
+                            Object.keys(obj).forEach(k => {{
+                                const oldVal = store[k];
+                                store[k] = JSON.parse(JSON.stringify(obj[k]));
+                                changes[k] = {{ oldValue: oldVal, newValue: store[k] }};
+                            }});
+                            changeListeners.forEach(fn => fn(changes, 'local'));
+                            return Promise.resolve();
+                        }},
+                    }},
+                    onChanged: {{ addListener: (fn) => changeListeners.push(fn) }},
+                }},
+            }};
+            window.__extStore = store;
+        }}""")
+        for script_path in (
+            "personalize-spelling-mcphee/vendor/typo/typo.min.js",
+            "personalize-spelling-mcphee/mcphee.js",
+            "personalize-spelling-mcphee/editable.js",
+            "personalize-spelling-mcphee/content.js",
+        ):
+            ext_page.add_script_tag(url=f"http://127.0.0.1:{PORT}/{script_path}")
+        ext_page.wait_for_selector(".mcphee-ce-box", timeout=15000)
+        ext_page.wait_for_timeout(600)
+
+        ce_state = ext_page.evaluate("""() => ({
+            misspelledBoxes: document.querySelectorAll('.mcphee-ce-box-misspelled').length,
+            capsBoxes: document.querySelectorAll('.mcphee-ce-box-caps').length,
+            dockWidth: document.querySelector('.mcphee-ext-dock')?.getBoundingClientRect().width || 0,
+        })""")
+        ok(ce_state["misspelledBoxes"] >= 1, f"extension highlights contenteditable misspellings ({ce_state})")
+        ok(ce_state["capsBoxes"] >= 1, f"extension renders khaki caps highlight on contenteditable ({ce_state})")
+        ok(ce_state["dockWidth"] >= 380, f"extension inline dock is wide enough for rows ({ce_state['dockWidth']}px)")
+
+        # Hard submit guard blocks Post click while misspelled word exists
+        ext_page.click('[data-testid="tweetButton"]')
+        ext_page.wait_for_timeout(300)
+        guard_click = ext_page.evaluate("""() => ({
+            feedCount: document.querySelectorAll('#feed li').length,
+            toastVisible: !!document.querySelector('.mcphee-guard-toast'),
+            toastText: document.querySelector('.mcphee-guard-toast')?.textContent || '',
+        })""")
+        ok(guard_click["feedCount"] == 0 and guard_click["toastVisible"] and "multilpe" in guard_click["toastText"],
+           f"merged guard blocks Post click on misspelling ({guard_click})")
+
+        # Hard submit guard also blocks Ctrl+Enter
+        ext_page.locator('[data-testid="tweetTextarea_0"]').click()
+        ext_page.keyboard.press("Control+Enter")
+        ext_page.wait_for_timeout(300)
+        ok(ext_page.evaluate("document.querySelectorAll('#feed li').length") == 0,
+           "merged guard blocks Ctrl+Enter on misspelling")
+
+        # + dict in guard toast writes to the ONE shared storage.local dictionary and unblocks Post
+        ext_page.locator('.mcphee-guard-toast-btn', has_text="+ dict").first.click()
+        ext_page.wait_for_timeout(400)
+        shared_dict = ext_page.evaluate("window.__extStore.mcphee_dict")
+        ok("multilpe" in shared_dict, f"+ dict in guard toast updates shared dictionary ({shared_dict})")
+        ext_page.click('[data-testid="tweetButton"]')
+        ext_page.wait_for_timeout(300)
+        ok(ext_page.evaluate("document.querySelectorAll('#feed li').length") == 1,
+           "after adding word to shared dictionary, Post succeeds")
+
+        # Missing space after period ('hello.teh') is NOT swallowed as a domain
+        ext_page.evaluate("""() => {
+            const ce = document.querySelector('[data-testid="tweetTextarea_0"]');
+            ce.textContent = 'hello.teh';
+            ce.dispatchEvent(new Event('input', { bubbles: true }));
+        }""")
+        ext_page.wait_for_timeout(800)
+        ok(ext_page.evaluate("document.querySelectorAll('.mcphee-ce-box-misspelled').length") >= 1,
+           "extension does not treat hello.teh as an excluded domain")
+        ok(len(ext_errors) == 0, f"extension testbed raised no page errors ({ext_errors})")
+        ext_browser.close()
 
         for engine in ("chromium", "firefox"):
             measurement_checks(p, engine)

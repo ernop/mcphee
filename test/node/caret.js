@@ -1,5 +1,4 @@
-// Caret preservation across whole-text rewrites (applyFixes; the panel's
-// replace-all and collapse actions share the same mapping function).
+// Caret preservation across whole-text rewrites (applyFixes and applyEdits).
 //
 // Every case is written in caret notation: "|" marks the caret, so each
 // expectation is a picture of the textarea before and after. No offsets.
@@ -8,16 +7,8 @@
 const H = require("./harness");
 
 const sandbox = H.makeSandbox();
+const caretAfterRewrite = sandbox.McPhee.caretAfterRewrite;
 
-// caretAfterRewrite is module-private; extract its exact source so the test
-// always runs the shipped implementation.
-const src = H.read("mcphee.js");
-const m = src.match(/function caretAfterRewrite\([\s\S]*?\n  \}/);
-if (!m) { console.error("FAIL  could not extract caretAfterRewrite"); process.exit(1); }
-const caretAfterRewrite = require("vm").runInNewContext("(" + m[0] + ")");
-
-// The old textarea state (with caret) plus the rewritten text should place
-// the caret as pictured in `want`.
 function checkMap(oldNotated, newPlain, want, label) {
   const o = H.fromNotation(oldNotated);
   const caret = caretAfterRewrite(o.text, newPlain, o.caret);
@@ -26,7 +17,7 @@ function checkMap(oldNotated, newPlain, want, label) {
 
 async function checkFix(checker, before, want, label) {
   const o = H.fromNotation(before);
-  const ta = H.fakeTextarea(o.text, o.caret);
+  const ta = sandbox.fakeTextarea(o.text, o.caret);
   const fix = checker.applyFixes(ta);
   H.eq(H.toNotation(ta.value, ta.selectionStart), want, label);
   return fix;
@@ -42,7 +33,7 @@ async function main() {
   checkMap("ab  |cd", "ab cd", "ab |cd", "caret inside changed region lands at its end");
   checkMap("x|", "x plus more", "x| plus more", "caret stays put when text is appended after it");
 
-  // --- applyFixes: caret survives the one-step whole-text rewrite ---
+  // --- applyFixes: caret survives the one-step rewrite ---
   const checker = await sandbox.McPhee.create({
     affUrl: "vendor/typo/en_US.aff",
     dicUrl: "vendor/typo/en_US.dic",

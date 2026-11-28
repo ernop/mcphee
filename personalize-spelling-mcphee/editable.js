@@ -1,11 +1,19 @@
-// Contenteditable adapter for McPhee: a linear text + DOM-point map so
-// analyze(), attachPanel, and range highlighting share one string.
-// Textareas/inputs are left alone — they already have .value.
+// Contenteditable adapter for personalized-spelling: a linear text + DOM-point
+// map so analyze(), attachPanel(), Control-tap, and range highlighting share
+// one string. Native textareas and inputs keep their own .value and mirror.
 (function (global) {
   "use strict";
 
   var SKIP_RE = /[\u200B\u200C\u200D\uFEFF]/;
   var BLOCK_RE = /^(DIV|P|LI|H[1-6]|BLOCKQUOTE|PRE|TR|SECTION|ARTICLE|HEADER|FOOTER|DT|DD|UL|OL)$/;
+
+  function focusNoScroll(el) {
+    try {
+      el.focus({ preventScroll: true });
+    } catch (err) {
+      el.focus();
+    }
+  }
 
   function serialize(root) {
     var text = "";
@@ -31,10 +39,10 @@
         return;
       }
       var children = node.childNodes;
-      for (var i = 0; i < children.length; i++) {
-        var child = children[i];
+      for (var j = 0; j < children.length; j++) {
+        var child = children[j];
         if (
-          i > 0 &&
+          j > 0 &&
           child.nodeType === 1 &&
           BLOCK_RE.test(child.nodeName) &&
           text.length &&
@@ -71,7 +79,7 @@
     var a = boundPoint(ser.points, start, false);
     var b = boundPoint(ser.points, end, true);
     if (!a || !b) {
-      root.focus();
+      focusNoScroll(root);
       return false;
     }
     var range = document.createRange();
@@ -81,7 +89,7 @@
     } catch (err) {
       return false;
     }
-    root.focus();
+    focusNoScroll(root);
     var sel = window.getSelection();
     sel.removeAllRanges();
     sel.addRange(range);
@@ -112,7 +120,10 @@
 
   function caretOffsets(root) {
     var sel = window.getSelection();
-    if (!sel || sel.rangeCount === 0) return { start: serialize(root).text.length, end: serialize(root).text.length };
+    if (!sel || sel.rangeCount === 0) {
+      var len = serialize(root).text.length;
+      return { start: len, end: len };
+    }
     var range = sel.getRangeAt(0);
     if (!root.contains(range.commonAncestorContainer) && root !== range.commonAncestorContainer) {
       var n = serialize(root).text.length;
@@ -129,8 +140,8 @@
     return { start: start, end: end };
   }
 
-  function rangeFor(root, start, end) {
-    var ser = serialize(root);
+  function rangeFor(root, start, end, cachedSer) {
+    var ser = cachedSer || serialize(root);
     if (start < 0 || end > ser.points.length || start >= end) return null;
     var a = ser.points[start];
     var b = ser.points[end - 1];
@@ -182,12 +193,12 @@
       configurable: true,
       get: function () { return caretOffsets(el).end; },
     });
+    Object.defineProperty(el, "selectionDirection", {
+      configurable: true,
+      get: function () { return "none"; },
+    });
     el.setSelectionRange = function (start, end) {
       selectOffsets(el, start, end == null ? start : end);
-    };
-    el.setRangeText = function (replacement, start, end) {
-      selectOffsets(el, start, end);
-      document.execCommand("insertText", false, replacement);
     };
     if (el.spellcheck !== undefined) el.spellcheck = false;
     return el;
@@ -199,8 +210,8 @@
     delete el.value;
     delete el.selectionStart;
     delete el.selectionEnd;
+    delete el.selectionDirection;
     delete el.setSelectionRange;
-    delete el.setRangeText;
   }
 
   var MARK_CLASS = {
@@ -212,11 +223,33 @@
     echo: "mcphee-ce-box-echo",
     obscure: "mcphee-ce-box-obscure",
     culture: "mcphee-ce-box-culture",
+    caps: "mcphee-ce-box-caps",
     obscureRepeat: "mcphee-ce-box-obscure",
   };
 
+  function typingCaretOf(el) {
+    var pos = caretOffsets(el);
+    return pos.start === pos.end ? pos.start : null;
+  }
+
+  function scrollContainerFor(el) {
+    var cur = el;
+    while (cur && cur !== document.documentElement && cur !== document.body) {
+      var ov = getComputedStyle(cur).overflowY;
+      if ((ov === "auto" || ov === "scroll") && cur.scrollHeight > cur.clientHeight + 1) {
+        return cur;
+      }
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
   function attachRangeOverlay(el, checker, opts) {
-    var renderOpts = { rules: checker.resolveRules(opts) };
+    var renderOpts = {
+      profile: opts && opts.profile,
+      rules: opts && opts.rules,
+      checkers: opts && opts.checkers,
+    };
     var layer = document.createElement("div");
     layer.className = "mcphee-ce-layer";
     layer.setAttribute("aria-hidden", "true");
@@ -225,6 +258,11 @@
     var enabled = true;
     var integrityFailed = false;
     var boxes = [];
+    var hoveredStarts = new Set();
+    var lastText = null;
+    var lastCaretKey = null;
+    var lastIssues = [];
+    var rafId = 0;
 
     function clearLayer() {
       while (layer.firstChild) layer.removeChild(layer.firstChild);
@@ -244,63 +282,40 @@
       return MARK_CLASS[issue.kind] || MARK_CLASS.misspelled;
     }
 
-    function refresh(force) {
-      if (!enabled) {
-        hide();
-        return;
-      }
-      if (!el.isConnected) {
-        hide();
-        return;
-      }
-      var text = el.value;
-
-      var issues;
-      try {
-        renderOpts.caret = el.selectionStart;
-        issues = checker.analyze(text, renderOpts);
-      } catch (err) {
-        integrityFailed = true;
-        clearLayer();
-        hide();
-        return;
-      }
-
+    function paintIssues(text, issues) {
       clearLayer();
-      var ok = true;
       var fieldRect = el.getBoundingClientRect();
       if (fieldRect.width < 2 || fieldRect.height < 2) {
         integrityFailed = true;
         hide();
         return;
       }
-
+      var ser = serialize(el);
+      if (ser.text !== text) {
+        integrityFailed = true;
+        hide();
+        return;
+      }
+      var ok = true;
       for (var i = 0; i < issues.length; i++) {
         var issue = issues[i];
-        var range = rangeFor(el, issue.start, issue.end);
-        if (!range) {
-          ok = false;
-          break;
-        }
+        var range = rangeFor(el, issue.start, issue.end, ser);
+        if (!range) { ok = false; break; }
         var got = range.toString().replace(SKIP_RE, "");
         var want = text.slice(issue.start, issue.end).replace(/\n/g, "");
-        // Range.toString joins across elements without the newlines we
-        // inserted for blocks; compare against the issue's letters/spaces.
         var gotNorm = got.replace(/\n/g, "");
         if (gotNorm !== want && got !== text.slice(issue.start, issue.end)) {
           ok = false;
           break;
         }
         var rects = range.getClientRects();
-        if (!rects.length) {
-          ok = false;
-          break;
-        }
+        if (!rects.length) { ok = false; break; }
         for (var r = 0; r < rects.length; r++) {
           var rect = rects[r];
           if (rect.width < 1 && rect.height < 1) continue;
           var box = document.createElement("div");
-          box.className = "mcphee-ce-box " + issueClass(issue);
+          box.className = "mcphee-ce-box " + issueClass(issue)
+            + (hoveredStarts.has(issue.start) ? " mcphee-ce-box-hover" : "");
           box.dataset.start = String(issue.start);
           box.style.left = rect.left + "px";
           box.style.top = rect.top + "px";
@@ -310,10 +325,9 @@
           boxes.push(box);
         }
       }
-
       if (!ok) {
         if (!integrityFailed) {
-          console.warn("McPhee: contenteditable highlight mapping failed; hiding highlights rather than showing them misaligned.");
+          console.warn("personalized-spelling: contenteditable highlight mapping failed; hiding highlights rather than showing them misaligned.");
         }
         integrityFailed = true;
         clearLayer();
@@ -324,47 +338,82 @@
       show();
     }
 
-    function onEvent() { refresh(); }
-
-    function onSelectionChange() {
-      if (document.activeElement === el) refresh();
+    function caretStateKey(text) {
+      var c = typingCaretOf(el);
+      if (c === null) return "sel";
+      var start = c, end = c;
+      while (start > 0 && /[\p{L}\p{M}\p{N}_'\u2019]/u.test(text.charAt(start - 1))) start--;
+      while (end < text.length && /[\p{L}\p{M}\p{N}_'\u2019]/u.test(text.charAt(end))) end++;
+      return start + ":" + end;
     }
 
-    el.addEventListener("input", onEvent);
-    el.addEventListener("scroll", onEvent, true);
-    window.addEventListener("scroll", onEvent, true);
-    window.addEventListener("resize", onEvent);
-    var resizeObserver = new ResizeObserver(onEvent);
-    resizeObserver.observe(el);
-    var pollTimer = setInterval(refresh, 700);
-    document.addEventListener("selectionchange", onSelectionChange);
-
-    var ctrlTapClean = false;
-    function isControlKey(e) {
-      return e.key === "Control" || e.code === "ControlLeft" || e.code === "ControlRight";
-    }
-    function fieldFocused() {
-      var a = document.activeElement;
-      return a === el || !!(el.contains && el.contains(a));
-    }
-    function onAnyKeyDown(e) {
-      if (isControlKey(e)) {
-        if (!e.repeat && fieldFocused()) ctrlTapClean = true;
+    function refresh(force) {
+      if (!enabled || !el.isConnected) {
+        hide();
         return;
       }
-      if (e.isComposing || e.key === "Process" || e.key === "Unidentified") return;
-      ctrlTapClean = false;
+      var text = el.value;
+      var caretKey = caretStateKey(text);
+      if (!force && !integrityFailed && text === lastText && caretKey === lastCaretKey) {
+        return;
+      }
+      var issues;
+      try {
+        var optsForRun = Object.assign({}, renderOpts, { caret: typingCaretOf(el) });
+        issues = checker.analyze(text, optsForRun);
+      } catch (err) {
+        integrityFailed = true;
+        clearLayer();
+        hide();
+        return;
+      }
+      lastText = text;
+      lastCaretKey = caretKey;
+      lastIssues = issues;
+      paintIssues(text, issues);
     }
-    function onCtrlKeyUp(e) {
-      if (!isControlKey(e)) return;
-      var wasClean = ctrlTapClean;
-      ctrlTapClean = false;
-      if (!wasClean || !enabled) return;
-      if (!fieldFocused()) return;
-      checker.applyNearestBackwardFix(el, { rules: renderOpts.rules });
+
+    // Reposition existing marks cheaply on scroll/resize without re-running
+    // full Hunspell/phrase/caps analysis.
+    function scheduleReposition() {
+      if (!enabled || !el.isConnected || rafId) return;
+      rafId = requestAnimationFrame(function () {
+        rafId = 0;
+        if (!enabled || !el.isConnected) return;
+        var text = el.value;
+        if (text !== lastText || integrityFailed) {
+          refresh(true);
+          return;
+        }
+        paintIssues(lastText, lastIssues);
+      });
     }
-    window.addEventListener("keydown", onAnyKeyDown, true);
-    window.addEventListener("keyup", onCtrlKeyUp, true);
+
+    function onInput() { refresh(false); }
+    function onSelectionChange() {
+      var a = document.activeElement;
+      if (a === el || (el.contains && el.contains(a))) refresh(false);
+    }
+
+    el.addEventListener("input", onInput);
+    el.addEventListener("scroll", scheduleReposition, true);
+    window.addEventListener("scroll", scheduleReposition, true);
+    window.addEventListener("resize", scheduleReposition);
+    var resizeObserver = new ResizeObserver(scheduleReposition);
+    resizeObserver.observe(el);
+    var pollTimer = setInterval(function () { refresh(false); }, 700);
+    document.addEventListener("selectionchange", onSelectionChange);
+
+    var unbindControlTap = global.McPhee && global.McPhee.bindControlTap
+      ? global.McPhee.bindControlTap(el, function () {
+          if (!enabled) return;
+          checker.applyNearestBackwardFix(el, {
+            profile: renderOpts.profile,
+            rules: renderOpts.rules,
+            checkers: renderOpts.checkers,
+          });
+        })
+      : function () {};
 
     refresh(true);
 
@@ -372,21 +421,30 @@
       refresh: refresh,
       scrollToOffset: function (offset) {
         var range = rangeFor(el, offset, Math.min(offset + 1, (el.value || "").length || 1));
-        if (range && range.getBoundingClientRect) {
-          var node = range.startContainer;
-          if (node.nodeType === 3) node = node.parentElement;
-          if (node && node.scrollIntoView) node.scrollIntoView({ block: "nearest" });
+        if (!range) return;
+        var rect = range.getBoundingClientRect();
+        var scroller = scrollContainerFor(el);
+        if (scroller) {
+          var box = scroller.getBoundingClientRect();
+          var target = scroller.scrollTop + (rect.top - box.top) - scroller.clientHeight / 2;
+          scroller.scrollTop = Math.max(0, target);
+        } else {
+          var pageY = window.scrollY + rect.top - window.innerHeight / 2;
+          window.scrollTo(window.scrollX, Math.max(0, pageY));
         }
+        scheduleReposition();
       },
       hoverStart: function (starts) {
         this.hoverStop();
         starts.forEach(function (s) {
+          hoveredStarts.add(s);
           layer.querySelectorAll('[data-start="' + s + '"]').forEach(function (box) {
             box.classList.add("mcphee-ce-box-hover");
           });
         });
       },
       hoverStop: function () {
+        hoveredStarts.clear();
         layer.querySelectorAll(".mcphee-ce-box-hover").forEach(function (box) {
           box.classList.remove("mcphee-ce-box-hover");
         });
@@ -404,7 +462,9 @@
         return out;
       },
       setRules: function (o) {
-        renderOpts.rules = checker.resolveRules(o);
+        if (o.profile !== undefined) renderOpts.profile = o.profile;
+        if (o.rules !== undefined) renderOpts.rules = o.rules;
+        if (o.checkers !== undefined) renderOpts.checkers = o.checkers;
         refresh(true);
       },
       setEnabled: function (on) {
@@ -413,14 +473,14 @@
         else hide();
       },
       detach: function () {
+        if (rafId) cancelAnimationFrame(rafId);
         clearInterval(pollTimer);
-        el.removeEventListener("input", onEvent);
-        el.removeEventListener("scroll", onEvent, true);
-        window.removeEventListener("scroll", onEvent, true);
-        window.removeEventListener("resize", onEvent);
+        el.removeEventListener("input", onInput);
+        el.removeEventListener("scroll", scheduleReposition, true);
+        window.removeEventListener("scroll", scheduleReposition, true);
+        window.removeEventListener("resize", scheduleReposition);
         resizeObserver.disconnect();
-        window.removeEventListener("keydown", onAnyKeyDown, true);
-        window.removeEventListener("keyup", onCtrlKeyUp, true);
+        unbindControlTap();
         document.removeEventListener("selectionchange", onSelectionChange);
         layer.remove();
         unadapt(el);

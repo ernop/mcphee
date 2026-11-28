@@ -1,12 +1,11 @@
 # McPhee cross-project design
 
 One personal spellcheck system, reused everywhere: the creator's article
-editors, prompt boxes, one-off pages, the McPhee Guard Firefox extension
-(`extension/`) that gates submission on arbitrary sites, and
-personalize-spelling-mcphee (`personalize-spelling-mcphee/`) which applies
-the regular checker to form inputs the creator has allowed. This document
-records the architecture decisions and the not-yet-built roadmap so each
-host copy can catch up to master with a folder copy and minor wiring.
+editors, prompt boxes, one-off pages, and the unified `personalized-spelling`
+Firefox add-on (`personalize-spelling-mcphee/`) that checks form inputs the
+creator has allowed and optionally hard-blocks submission on those forms. This
+document records the architecture decisions so each host copy can catch up to
+master verbatim via `scripts/sync-hosts.sh`.
 
 ## Personalization model (borrowed from cSpell)
 
@@ -34,7 +33,7 @@ stay constant while rule strictness flips per context. The "japanese" use case
 (intentionally lowercase, unpunctuated prose) is `casual`; a form that must not
 be submitted with errors is `strict` + `guardForm`.
 
-## Personal dictionary sync (designed, not yet built)
+## Personal dictionary sync (built: v3.13.0, `options.remote`)
 
 Problem: localStorage is per-origin *and* per-browser. Words added in one
 host app still nag in another; words added on the desktop nag on the
@@ -45,35 +44,40 @@ Options considered:
 - **Extension `storage.sync`**: 100 KB total / 8 KB per item / 512 items;
   requires sharding the word list across keys; Firefox for Android doesn't
   sync it; only reachable from the extension, not from ordinary pages.
-  Verdict: fine as the extension's own cache, wrong as the canonical store.
+  Verdict: wrong as the canonical store.
 - **Grammarly/LanguageTool model** (account-backed server dictionary): correct
   architecture, and the creator already runs a personal always-on server.
 - **Flat file in each repo**: no good; per-machine, needs commits for words.
 
 Decision: **the creator's server is the dictionary hub**; every client keeps
-localStorage as an offline cache and union-merges with the server.
+localStorage (or extension `storage.local`) as an offline cache and
+union-merges with the server.
 
-Contract (to implement on that server behind its authenticated admin prefix):
+Contract implemented on the hub behind its authenticated admin prefix:
 
 ```text
-GET  /<ADMIN_PREFIX>/api/mcphee/dict
-     -> { "updated": "<iso8601>", "words": ["anaphora", ...] }
-POST /<ADMIN_PREFIX>/api/mcphee/dict
-     body { "add": ["word", ...], "remove": ["word", ...] }
+GET  /<ADMIN_PREFIX>/api/mcphee/dict/
+     -> { "updated": "<iso8601>", "words": [...], "ignored": [...], "notRare": [...] }
+POST /<ADMIN_PREFIX>/api/mcphee/dict/
+     body { "add": [...], "remove": [...],
+            "ignoreAdd": [...], "ignoreRemove": [...],
+            "notRareAdd": [...], "notRareRemove": [...] }
      -> same shape as GET (post-merge state)
 ```
 
-- Storage: one row/file server-side; a sorted word list (hunspell personal-dic
-  style). Django auth session = identity; no per-word metadata needed.
-- Client behavior (future `remote` option on `McPhee.create`):
-  on create, GET and `importWords()` (union); `addCustomWord` POSTs
-  `{add}` best-effort, queueing in localStorage while offline. Deletions only
-  through an explicit UI, POSTing `{remove}` — union sync can never resurrect
-  them accidentally as long as removal also deletes from the local cache.
-- Conflict story: none needed. Adds are a set union; concurrent adds commute.
-- The Firefox extension syncs the same endpoint (its host permissions already
-  include that server) and additionally mirrors to `storage.sync` (sharded,
-  ~8 KB per chunk) so a fresh browser profile works before first server login.
+- Storage: one row per user server-side holding sorted NFC-normalized lowercase
+  lists for personal dictionary words, ignored words, and not-rare words.
+  Session auth = identity; CSRF protected; no per-word metadata needed.
+- Client behavior (`options.remote` on `McPhee.create` and `sw.syncRemote()`):
+  on create, flushes any queued offline mutations or GETs the remote state and
+  union-merges into local storage; `addCustomWord` / `removeCustomWord` /
+  `ignoreWord` / `unignoreWord` / `markNotRare` / `unmarkNotRare` queue
+  mutations in localStorage and POST them, replaying queued changes on the next
+  successful sync.
+- Conflict story: adds are a set union, so concurrent adds commute; explicit
+  removals delete locally and post `remove` / `ignoreRemove` / `notRareRemove`.
+- The Firefox add-on supports an optional user-configured hub URL (`Sync` in
+  the popup) using the same JSON contract.
 
 ## Form-submission gating (built: `guardForm`)
 
@@ -130,69 +134,46 @@ Design decisions:
   5+-letter non-`ss` words) — good enough for detection; real stemming would
   add false pairs.
 
-## Firefox extension — McPhee Guard (MVP shipped 2026-08-02, `extension/`)
+## Firefox extension — personalized-spelling (v0.3.0, `personalize-spelling-mcphee/`)
 
-WebExtension wrapping this same core; deliberately invasive by design
-(refuses a site's submit/tweet button while text contains misspelled words).
-
-Built (v0.1.0):
-
-- **Taught guards instead of per-site adapters.** The original plan was
-  hand-written adapters for each composer; the shipped design lets the user
-  teach a guard in two clicks (popup → click the editable → click the submit
-  button). Selector generation prefers stable attributes (`data-testid`,
-  `id`, `name`, `aria-label`) and falls back to a structural path; selectors
-  are resolved at event time so SPA re-renders can't stale them. Works for
-  `contenteditable` composers (x.com) and real forms alike.
-- **Gate, not overlay.** No inline marks in v0.1 (the CSS Custom Highlight
-  API is still not in Firefox, verified 2026-08). Blocking happens in the
-  capture phase at document level (click on the taught button, or
-  Ctrl/Cmd+Enter inside the taught field) before the page's handlers run; a
-  toast lists the misspelled words with `+ dict` buttons. `casual` profile,
-  `misspelled` only; @handles, #hashtags, and URLs are masked out before
-  analysis so they can't false-block.
-- **Hard block, no escape hatch** (v0.2.0, author's decision 2026-08-02: no
-  belt-and-suspenders — if the mechanism works, rely on it). The only ways
-  through are fixing the words or `+ dict`. Fails closed while the
-  dictionary is parsing. v0.1.0 briefly had a resubmit-within-6s override;
-  removed. Recovery from a misbehaving guard is the popup (remove guard /
-  global switch), not a per-submit loophole.
-- **Dictionaries**: Hunspell files bundled (copied in by `extension/build.ps1`).
-  On guarded origins the dictionary loads immediately at page load; unguarded
-  origins load nothing because there is nothing to check. Personal dictionary
-  lives in `storage.local` (per browser profile, shared across sites), kept
-  consistent across open tabs via `storage.onChanged`.
-- **Manifest**: MV3, `browser_specific_settings.gecko.id` set.
-- **Popup**: teach button, per-origin guard list with remove, global kill
-  switch, dictionary word count.
-
-Still to build: dictionary-sync endpoint integration with a `storage.sync`
-mirror, optional overlay marks for textareas, per-guard profile/blockOn
-overrides, and an AMO-signed build.
-
-## Firefox extension — personalized-spelling (v0.2.1, `personalize-spelling-mcphee/`)
-
-A second WebExtension, separate from Guard: it does not block submit. The
+One unified WebExtension replacing the older split between McPhee Guard
+(`extension/`, retired in 3.13.0) and `personalize-spelling-mcphee`. The
 creator allows individual form inputs on individual sites; only then does
-McPhee see that field and apply the regular checker.
+McPhee see that field, highlight it, offer suggestions, and optionally enforce
+a hard submit block on that form's submit button.
 
 - **Opt-in per field.** A one-click teach (popup → click the editable)
   stores a selector for that origin. That per-form step is the creator's
   product choice ("only if allowed by you to see/know about it"), not a
   legal requirement. Firefox's host-permission prompt is separate: it
-  only lets the add-on run on the page at all.
+  only lets the add-on run on the page at all. Selectors prefer stable
+  attributes (`data-testid`, `id`, `name`, `aria-label`) and are resolved at
+  event time so SPA re-renders cannot stale them.
+- **Optional per-form hard submit guard.** Any allowed form row in the popup
+  has a `block submit` action (click the submit button to attach a guard;
+  `remove guard` clears it). When guarded, capture-phase blocking intercepts
+  clicks on the guarded button and Ctrl/Cmd+Enter inside the guarded field
+  whenever misspellings remain (excluding @handles, #hashtags, and URLs).
+  A toast lists the misspelled words with `+ dict` buttons. Hard block, no
+  escape hatch (author's decision 2026-08-02): the only ways through are
+  fixing the words or `+ dict`, and the guard fails closed while dictionaries
+  are still parsing.
 - **Docked default, remembered per site.** The suggestions panel sits
-  beside the allowed form. A **+** on that form's side expands or shrinks
-  it. Several allowed forms on one page each have their own **+**. The
-  docked-vs-drawer choice is stored per origin in extension storage
-  (`mcphee_spelling_ui`). The panel is positioned next to the field's
-  box (no flex-wrap of the host editor).
+  beside the allowed form when side room allows, or cleanly below/above when
+  the composer fills the viewport so the dock never overlaps the input or its
+  submit button. A **+** on that form's side expands or shrinks it. Several
+  allowed forms on one page each have their own **+**. The docked-vs-drawer
+  choice is stored per origin in extension storage (`mcphee_spelling_ui`).
 - **Textarea overlay** uses library `attach()` (mirror). **Contenteditable**
-  uses range-rect highlights. Fail closed: if a range's text does not
-  match the analyzed span, highlighting hides; the panel still lists
-  issues (different job).
-- **Dictionary** is `storage.local` key `mcphee_dict`, shared with Guard
-  in this browser profile.
+  uses range-rect highlights (including khaki `caps` marks) with dirty-checked
+  refresh and rAF reposition. Fail closed: if a range's text does not match
+  the analyzed span, highlighting hides; the panel still lists issues
+  (different job).
+- **One shared personal dictionary.** `storage.local` keys `mcphee_dict`,
+  `mcphee_ignored`, and `mcphee_notrare` are shared across all sites and live
+  in sync between the panel and the submit-guard toast via `storage.onChanged`.
+  An optional dictionary hub URL (`mcphee_remote_url`, set via `Sync` in the
+  popup) syncs those lists using the `options.remote` contract.
 - **Local debug first.** Temporary add-on via `about:debugging`. Listed
   on AMO so anyone can install it after Mozilla review.
 
@@ -223,14 +204,18 @@ Every option for coloring text inside a `<textarea>` was considered:
 So the architecture keeps the mirror, and treats divergence as a detectable,
 recoverable error rather than a hope.
 
-### The two invariants
+### The three invariants
 
 After every render these must hold, or the marks are lies:
 
 1. **Content parity** — `backdrop.textContent === textarea.value + "\n"`
    (the trailing newline is the scroll-parity line). Guarantees every mark
    sits on exactly the characters the analysis measured.
-2. **Wrap parity** — both boxes' TRUE content heights are equal (±2px).
+2. **Origin parity** (v3.13.0) — the backdrop's rendered bounding box sits
+   within 1.5 px of the textarea's client-box origin on both axes. Catches
+   site CSS margins or offsets on the textarea that would shift every mark by
+   a constant offset even while wrap heights match.
+3. **Wrap parity** — both boxes' TRUE content heights are equal (±2px).
    Same text + same metrics + same width ⇒ same wrap points ⇒ same height;
    a height difference is direct evidence the layouts diverged (fonts,
    zoom, box-sizing, site CSS, anything). Content height is measured by
@@ -323,25 +308,33 @@ that scrolls: it focuses with `preventScroll`, selects the word, and
 refilled with plain text for that one measurement. Keeping the caret's
 row visible scrolls only the panel's own scroller, never the page.
 
-## Control-tap fixer (v3.10.0)
+## Control-tap fixer (v3.10.0; hardened v3.13.0)
 
 A Control key tap with no other key applies `guessCorrection` to the
 nearest misspelled word at or behind the caret (one occurrence, undo-
 preserving). Left and right Control are the same gesture. Ctrl+Z is
 native undo of that edit; the next tap then finds the previous
-misspelling. The gesture is wired in `attach()` so it works with or
-without the panel. Other Control chords cancel the tap; IME Process /
-Unidentified / composing keydowns do not.
+misspelling. The shared `McPhee.bindControlTap` helper is wired in `attach()`
+and in the add-on's `contenteditable` path so it works with or without the
+panel. Chords, long holds (>450 ms), pointer/wheel/clipboard/blur/input/
+selection/visibility events, and uncertain IME `Process` events without a
+physical Control `code` cancel the tap; keys pressed during a Control chord
+are purged on Control release so swallowed shortcut `keyup` events never jam
+later taps.
 
-## Space-boundary typos (v3.10.0)
+## Space-boundary typos (v3.10.0; expanded v3.13.0)
 
-"i fi" → "if I" is a letter sliding across a space (Damerau–Levenshtein
-with space as a character, or split/join). "fi" is not a word, so it is
-still a misspelling; the fix rewrites the local pair (previous token +
-single space + misspelling) when there is exactly one dictionary-word
-reading one edit away. Control-tap, localFix, and the panel preferred
-suggestion all use that rewrite; guessing "fi"→"if" alone would leave
-"i if". Standalone "i" in the rewrite is emitted as "I".
+Both missing spaces (`ofthe` → `of the`, `thecat` → `the cat`, `alot` → `a lot`)
+and extra or shifted spaces (`i fi` → `if I`, `beauti ful` → `beautiful`,
+`toget her` → `together`, `thec at` → `the cat`, `th ecat` → `the cat`,
+`abou t` → `about`) are detected. Missing-space splits are offered directly
+from `_suggest` (2- and 3-word splits), while pair rewrites inspect the
+misspelling together with its adjacent token (backward, forward, or both
+misspelled) when there is a unique dictionary-word reading one edit away.
+Control-tap, `localFix`, and the panel's preferred suggestion all use the
+region rewrite instead of mangling one fragment alone; `COMMON_TYPOS` keeps
+precedence so `to teh` fixes to `to the`. Standalone "i" in the rewrite is
+emitted as "I".
 
 ## Caps style (v3.12.0)
 
@@ -394,11 +387,15 @@ and converts the text to any named style.
 
 - `McPhee.version` + `CHANGELOG.md` are the contract; bump the version on
   every behavior change.
+- Authoring lives in focused modules under `src/` (`01-constants.js` through
+  `08-dock-guard.js`); `npm run build` (`scripts/build.js`, zero external
+  dependencies) concatenates them into the checked-in `mcphee.js` drop-in
+  bundle, and `npm test` verifies that `mcphee.js` matches `src/`.
 - Distribution stays copy-the-folder: a host copy can never break because
-  master changed, and there is no npm/build machinery to maintain for what is
-  a static folder. "Catching up to master" = re-copy + read the changelog
-  diff + adjust wiring if an API changed (avoided when possible; additions
-  only).
+  master changed, and `scripts/sync-hosts.sh` copies the built drop-in assets
+  verbatim into host directories (`--check` detects drift). "Catching up to
+  master" = run `sync-hosts.sh` + read the changelog diff + adjust wiring if
+  an API changed (avoided when possible; additions only).
 
 ## Non-goals
 

@@ -1,0 +1,1096 @@
+  // ---------- Checker core, dictionary sync, suggestions, and analysis ----------
+
+  function Checker(dict, options, freqRank) {
+    options = options || {};
+    this.dict = dict;
+    this.dicts = { primary: dict };
+    if (options.dict2026) this.dicts.y2026 = options.dict2026;
+    this.extraWords = new Set((options.extraWords || []).map(spellingKey));
+    this.storageKey = options.customDictStorageKey || "mcphee_custom_dict";
+    this.autofixMap = Object.assign({}, COMMON_TYPOS, options.autofixMap || {});
+    this.defaultProfile = options.profile && PROFILES[options.profile] ? options.profile : "standard";
+    this.defaultRuleOverrides = options.rules || {};
+    this.defaultCheckerOverrides = options.checkers || {};
+    this.suggestionCache = new Map();
+    this.customWords = new Set();
+    this.loadCustomDict();
+    this.cultureWords = new Set((options.cultureWords || []).map(spellingKey));
+    this.exclude = options.exclude || null;
+    this.ignoreStorageKey = options.ignoreStorageKey || (this.storageKey + ":ignored");
+    this.ignoredWords = new Set();
+    this.loadIgnoredWords();
+    this.freqRank = freqRank || null;
+    this.echoWindowWords = options.echoWindowWords || 50;
+    this.echoCommonRank = options.echoCommonRank || 2000;
+    this.obscureRank = options.obscureRank || 10000;
+    this.ignoredRepeats = new Set();
+    this.notRareStorageKey = options.notRareStorageKey || (this.storageKey + ":notrare");
+    this.notRareWords = new Set();
+    this.loadNotRareWords();
+    this.remote = options.remote && options.remote.url ? options.remote : null;
+    this.syncQueueKey = (this.remote && this.remote.queueStorageKey) || (this.storageKey + ":sync_queue");
+    this._syncInFlight = null;
+    this._lastSpellDicts = null;
+  }
+
+  // ---------- personal word lists and optional remote hub sync ----------
+
+  function readStorageJson(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  function writeStorageJson(key, value) {
+    try {
+      localStorage.setItem(key, JSON.stringify(value));
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  Checker.prototype._readSyncQueue = function () {
+    var empty = {
+      add: [], remove: [],
+      ignoreAdd: [], ignoreRemove: [],
+      notRareAdd: [], notRareRemove: [],
+    };
+    var q = readStorageJson(this.syncQueueKey, empty);
+    if (!q || typeof q !== "object") return empty;
+    return {
+      add: Array.isArray(q.add) ? q.add : [],
+      remove: Array.isArray(q.remove) ? q.remove : [],
+      ignoreAdd: Array.isArray(q.ignoreAdd) ? q.ignoreAdd : [],
+      ignoreRemove: Array.isArray(q.ignoreRemove) ? q.ignoreRemove : [],
+      notRareAdd: Array.isArray(q.notRareAdd) ? q.notRareAdd : [],
+      notRareRemove: Array.isArray(q.notRareRemove) ? q.notRareRemove : [],
+    };
+  };
+
+  Checker.prototype._queueSync = function (addKey, removeKey, word) {
+    if (!this.remote || !word) return;
+    var q = this._readSyncQueue();
+    q[removeKey] = q[removeKey].filter(function (w) { return w !== word; });
+    if (q[addKey].indexOf(word) === -1) q[addKey].push(word);
+    writeStorageJson(this.syncQueueKey, q);
+    this.syncRemote();
+  };
+
+  Checker.prototype._remoteHeaders = function (isPost) {
+    var headers = {};
+    if (this.remote && this.remote.headers) {
+      var extra = typeof this.remote.headers === "function"
+        ? this.remote.headers()
+        : this.remote.headers;
+      if (extra && typeof extra === "object") Object.assign(headers, extra);
+    }
+    if (isPost) headers["Content-Type"] = "application/json";
+    return headers;
+  };
+
+  Checker.prototype._applyRemoteState = function (data) {
+    if (!data || typeof data !== "object") return;
+    var changed = false;
+    if (Array.isArray(data.words)) {
+      var nextWords = new Set(data.words.map(spellingKey).filter(Boolean));
+      if (nextWords.size !== this.customWords.size
+        || Array.from(nextWords).some(function (w) { return !this.customWords.has(w); }, this)) {
+        this.customWords = nextWords;
+        this.saveCustomDict();
+        changed = true;
+      }
+    }
+    if (Array.isArray(data.ignored)) {
+      var nextIgnored = new Set(data.ignored.map(spellingKey).filter(Boolean));
+      if (nextIgnored.size !== this.ignoredWords.size
+        || Array.from(nextIgnored).some(function (w) { return !this.ignoredWords.has(w); }, this)) {
+        this.ignoredWords = nextIgnored;
+        this.saveIgnoredWords();
+        changed = true;
+      }
+    }
+    if (Array.isArray(data.notRare)) {
+      var nextNotRare = new Set(data.notRare.map(function (w) { return pluralKey(normWord(w)); }).filter(Boolean));
+      if (nextNotRare.size !== this.notRareWords.size
+        || Array.from(nextNotRare).some(function (w) { return !this.notRareWords.has(w); }, this)) {
+        this.notRareWords = nextNotRare;
+        this.saveNotRareWords();
+        changed = true;
+      }
+    }
+    if (changed) this.suggestionCache.clear();
+  };
+
+  // Syncs customWords, ignoredWords, and notRareWords with the configured
+  // remote dictionary hub (union-safe adds, explicit queued removes).
+  Checker.prototype.syncRemote = function () {
+    if (!this.remote || !this.remote.url || typeof fetch !== "function") {
+      return Promise.resolve({ ok: false, skipped: true });
+    }
+    if (this._syncInFlight) return this._syncInFlight;
+    var self = this;
+    var queue = this._readSyncQueue();
+    var hasQueue = queue.add.length || queue.remove.length
+      || queue.ignoreAdd.length || queue.ignoreRemove.length
+      || queue.notRareAdd.length || queue.notRareRemove.length;
+    var localSeed = !hasQueue && (this.customWords.size || this.ignoredWords.size || this.notRareWords.size);
+    var method = hasQueue ? "POST" : "GET";
+    var fetchOpts = {
+      method: method,
+      credentials: this.remote.credentials || "same-origin",
+      headers: this._remoteHeaders(method === "POST"),
+    };
+    if (method === "POST") {
+      fetchOpts.body = JSON.stringify({
+        add: queue.add,
+        remove: queue.remove,
+        ignoreAdd: queue.ignoreAdd,
+        ignoreRemove: queue.ignoreRemove,
+        notRareAdd: queue.notRareAdd,
+        notRareRemove: queue.notRareRemove,
+      });
+    }
+    var run = fetch(this.remote.url, fetchOpts).then(function (r) {
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      return r.json();
+    }).then(function (data) {
+      if (hasQueue) {
+        writeStorageJson(self.syncQueueKey, {
+          add: [], remove: [],
+          ignoreAdd: [], ignoreRemove: [],
+          notRareAdd: [], notRareRemove: [],
+        });
+      }
+      // On initial GET, preserve any local-only words by queueing them upward
+      // instead of letting an empty/older server wipe local entries.
+      if (localSeed && data && typeof data === "object") {
+        var serverWords = new Set((data.words || []).map(spellingKey));
+        var serverIgnored = new Set((data.ignored || []).map(spellingKey));
+        var serverNotRare = new Set((data.notRare || []).map(function (w) { return pluralKey(normWord(w)); }));
+        var missingWords = Array.from(self.customWords).filter(function (w) { return !serverWords.has(w); });
+        var missingIgnored = Array.from(self.ignoredWords).filter(function (w) { return !serverIgnored.has(w); });
+        var missingNotRare = Array.from(self.notRareWords).filter(function (w) { return !serverNotRare.has(w); });
+        (data.words || []).forEach(function (w) { self.customWords.add(spellingKey(w)); });
+        (data.ignored || []).forEach(function (w) { self.ignoredWords.add(spellingKey(w)); });
+        (data.notRare || []).forEach(function (w) { self.notRareWords.add(pluralKey(normWord(w))); });
+        self.saveCustomDict();
+        self.saveIgnoredWords();
+        self.saveNotRareWords();
+        if (missingWords.length || missingIgnored.length || missingNotRare.length) {
+          writeStorageJson(self.syncQueueKey, {
+            add: missingWords, remove: [],
+            ignoreAdd: missingIgnored, ignoreRemove: [],
+            notRareAdd: missingNotRare, notRareRemove: [],
+          });
+          self._syncInFlight = null;
+          return self.syncRemote();
+        }
+      } else {
+        self._applyRemoteState(data);
+      }
+      if (self.remote && typeof self.remote.onSync === "function") {
+        self.remote.onSync(data);
+      }
+      return Object.assign({ ok: true }, data);
+    }).catch(function (err) {
+      console.warn("McPhee: dictionary sync failed:", err);
+      return { ok: false, error: err };
+    }).finally(function () {
+      if (self._syncInFlight === run) self._syncInFlight = null;
+    });
+    this._syncInFlight = run;
+    return run;
+  };
+
+  Checker.prototype.ignoreRepeat = function (value) {
+    this.ignoredRepeats.add(repeatKey(value));
+  };
+
+  Checker.prototype.rankOf = function (norm) {
+    if (this.notRareWords.has(pluralKey(norm))) return 1;
+    if (!this.freqRank) return null;
+    var r = this.freqRank.get(norm);
+    if (r === undefined) r = this.freqRank.get(pluralKey(norm));
+    if (r === undefined && norm.indexOf("'") !== -1) {
+      r = this.freqRank.get(norm.replace(/'/g, ""));
+    }
+    return r === undefined ? Infinity : r;
+  };
+
+  Checker.prototype.loadNotRareWords = function () {
+    var stored = readStorageJson(this.notRareStorageKey, []);
+    var self = this;
+    this.notRareWords = new Set();
+    if (Array.isArray(stored)) stored.forEach(function (w) { self.notRareWords.add(String(w)); });
+  };
+
+  Checker.prototype.saveNotRareWords = function () {
+    writeStorageJson(this.notRareStorageKey, Array.from(this.notRareWords).sort());
+  };
+
+  Checker.prototype.markNotRare = function (word) {
+    var key = pluralKey(normWord(String(word)));
+    this.notRareWords.add(key);
+    this.saveNotRareWords();
+    this._queueSync("notRareAdd", "notRareRemove", key);
+  };
+
+  Checker.prototype.unmarkNotRare = function (word) {
+    var key = pluralKey(normWord(String(word)));
+    this.notRareWords.delete(key);
+    this.saveNotRareWords();
+    this._queueSync("notRareRemove", "notRareAdd", key);
+  };
+
+  Checker.prototype.listNotRareWords = function () {
+    return Array.from(this.notRareWords).sort();
+  };
+
+  Checker.prototype.loadIgnoredWords = function () {
+    var stored = readStorageJson(this.ignoreStorageKey, []);
+    this.ignoredWords = new Set(Array.isArray(stored) ? stored.map(spellingKey) : []);
+  };
+
+  Checker.prototype.saveIgnoredWords = function () {
+    writeStorageJson(this.ignoreStorageKey, Array.from(this.ignoredWords).sort());
+  };
+
+  Checker.prototype.ignoreWord = function (word) {
+    var key = spellingKey(String(word));
+    this.ignoredWords.add(key);
+    this.saveIgnoredWords();
+    this._queueSync("ignoreAdd", "ignoreRemove", key);
+  };
+
+  Checker.prototype.unignoreWord = function (word) {
+    var key = spellingKey(String(word));
+    this.ignoredWords.delete(key);
+    this.saveIgnoredWords();
+    this._queueSync("ignoreRemove", "ignoreAdd", key);
+  };
+
+  Checker.prototype.unignoreAll = function () {
+    var prev = Array.from(this.ignoredWords);
+    this.ignoredWords.clear();
+    this.saveIgnoredWords();
+    if (this.remote && prev.length) {
+      var q = this._readSyncQueue();
+      prev.forEach(function (w) {
+        q.ignoreAdd = q.ignoreAdd.filter(function (x) { return x !== w; });
+        if (q.ignoreRemove.indexOf(w) === -1) q.ignoreRemove.push(w);
+      });
+      writeStorageJson(this.syncQueueKey, q);
+      this.syncRemote();
+    }
+  };
+
+  Checker.prototype.listIgnoredWords = function () {
+    return Array.from(this.ignoredWords).sort();
+  };
+
+  Checker.prototype.loadCustomDict = function () {
+    var stored = readStorageJson(this.storageKey, []);
+    this.customWords = new Set(Array.isArray(stored) ? stored.map(spellingKey) : []);
+  };
+
+  Checker.prototype.saveCustomDict = function () {
+    writeStorageJson(this.storageKey, Array.from(this.customWords).sort());
+  };
+
+  Checker.prototype.addCustomWord = function (word) {
+    var key = spellingKey(String(word));
+    this.customWords.add(key);
+    this.saveCustomDict();
+    this._queueSync("add", "remove", key);
+  };
+
+  Checker.prototype.removeCustomWord = function (word) {
+    var key = spellingKey(String(word));
+    this.customWords.delete(key);
+    this.saveCustomDict();
+    this._queueSync("remove", "add", key);
+  };
+
+  Checker.prototype.listCustomWords = function () {
+    return Array.from(this.customWords).sort();
+  };
+
+  Checker.prototype.importWords = function (words) {
+    var self = this;
+    var added = 0;
+    (words || []).forEach(function (w) {
+      var lower = spellingKey(String(w));
+      if (lower && !self.customWords.has(lower)) { self.customWords.add(lower); added++; }
+    });
+    if (added) this.saveCustomDict();
+    return added;
+  };
+
+  // ---------- exclusion zones and checker resolution ----------
+
+  Checker.prototype.excludedRanges = function (text, opts) {
+    var src = (opts && opts.exclude !== undefined) ? opts.exclude : this.exclude;
+    if (!src) return [];
+    var ranges = [];
+    if (typeof src === "function") {
+      (src(text) || []).forEach(function (r) { ranges.push([r[0], r[1]]); });
+    } else {
+      src.forEach(function (re) {
+        if (!re.global) {
+          var single = re.exec(text);
+          if (single && single[0].length) ranges.push([single.index, single.index + single[0].length]);
+          return;
+        }
+        re.lastIndex = 0;
+        var m;
+        while ((m = re.exec(text)) !== null) {
+          if (m[0].length === 0) { re.lastIndex++; continue; }
+          ranges.push([m.index, m.index + m[0].length]);
+        }
+      });
+    }
+    ranges.sort(function (a, b) { return a[0] - b[0]; });
+    var merged = [];
+    ranges.forEach(function (r) {
+      var last = merged[merged.length - 1];
+      if (last && r[0] <= last[1]) {
+        if (r[1] > last[1]) last[1] = r[1];
+      } else {
+        merged.push(r.slice());
+      }
+    });
+    return merged;
+  };
+
+  Checker.prototype.availableCheckers = function () {
+    var self = this;
+    return CHECKER_CATALOG.filter(function (c) {
+      if (c.optional && !self.dicts[c.dictId]) return false;
+      return true;
+    });
+  };
+
+  Checker.prototype.resolveCheckers = function (opts) {
+    opts = opts || {};
+    var profileName = this.defaultProfile || "standard";
+    if (opts.profile) {
+      if (!PROFILES[opts.profile]) throw new Error("McPhee: unknown profile '" + opts.profile + "'");
+      profileName = opts.profile;
+    }
+    var has2026 = !!this.dicts.y2026;
+    var overrides = {};
+    var baseOver = this.defaultCheckerOverrides || {};
+    var callOver = opts.checkers || {};
+    Object.keys(baseOver).forEach(function (id) {
+      overrides[id] = Object.assign({}, baseOver[id]);
+    });
+    Object.keys(callOver).forEach(function (id) {
+      overrides[id] = Object.assign({}, overrides[id], callOver[id]);
+      if (baseOver[id] && baseOver[id].params && callOver[id] && callOver[id].params) {
+        overrides[id].params = Object.assign({}, baseOver[id].params, callOver[id].params);
+      }
+    });
+    var ruleOverrides = opts.profile
+      ? (opts.rules || {})
+      : Object.assign({}, this.defaultRuleOverrides || {}, opts.rules || {});
+    var self = this;
+    return this.availableCheckers().map(function (c) {
+      var enabled = !!c.profiles[profileName];
+      if (c.id === "spell" && has2026) enabled = false;
+      if (c.rule && Object.prototype.hasOwnProperty.call(ruleOverrides, c.rule)) {
+        enabled = c.kind === "spell"
+          ? enabled && !!ruleOverrides[c.rule]
+          : !!ruleOverrides[c.rule];
+      }
+      var over = overrides[c.id] || {};
+      if (typeof over.enabled === "boolean") enabled = over.enabled;
+      var order = typeof over.order === "number" ? over.order : c.defaultOrder;
+      var params = {};
+      (c.params || []).forEach(function (p) {
+        if (over.params && typeof over.params[p.key] === "number") params[p.key] = over.params[p.key];
+        else if (typeof opts[p.key] === "number") params[p.key] = opts[p.key];
+        else if (typeof self[p.key] === "number") params[p.key] = self[p.key];
+        else params[p.key] = p.fallback;
+      });
+      return {
+        id: c.id, kind: c.kind, dictId: c.dictId, rule: c.rule,
+        label: c.label, enabled: enabled, order: order, params: params,
+      };
+    }).sort(function (a, b) { return a.order - b.order || a.id.localeCompare(b.id); });
+  };
+
+  function rulesFromCheckers(checkers) {
+    var rules = { misspelled: false };
+    checkers.forEach(function (c) {
+      if (c.rule === "misspelled") {
+        rules.misspelled = rules.misspelled || c.enabled;
+      } else {
+        rules[c.rule] = c.enabled;
+      }
+    });
+    return rules;
+  }
+
+  Checker.prototype.resolveRules = function (opts) {
+    return rulesFromCheckers(this.resolveCheckers(opts));
+  };
+
+  Checker.prototype.spellDictsOf = function (checkers) {
+    var self = this;
+    var dicts = [];
+    checkers.forEach(function (c) {
+      if (c.kind === "spell" && c.enabled && self.dicts[c.dictId]) {
+        dicts.push(self.dicts[c.dictId]);
+      }
+    });
+    return dicts;
+  };
+
+  Checker.prototype.spellDictsFor = function (opts) {
+    return this.spellDictsOf(this.resolveCheckers(opts));
+  };
+
+  Checker.prototype._dictsFor = function (opts) {
+    if (opts) return this.spellDictsFor(opts);
+    if (this._lastSpellDicts && this._lastSpellDicts.length) return this._lastSpellDicts;
+    return this.spellDictsFor({});
+  };
+
+  Checker.prototype.activeSpellDicts = function () {
+    return this._dictsFor(null);
+  };
+
+  Checker.prototype._dictTag = function (dicts) {
+    var self = this;
+    return dicts.map(function (d) {
+      var id = Object.keys(self.dicts).find(function (k) { return self.dicts[k] === d; });
+      return id || d.dictionary || "";
+    }).sort().join("|");
+  };
+
+  Checker.prototype._dictHas = function (word, dicts) {
+    for (var i = 0; i < dicts.length; i++) {
+      if (dicts[i].check(word)) return true;
+    }
+    return false;
+  };
+
+  Checker.prototype.dictHas = function (word, opts) {
+    return this._dictHas(word, this._dictsFor(opts));
+  };
+
+  // Section order follows enabled checkers; if every spell checker is disabled,
+  // falls back to catalog order so rank stays defined.
+  Checker.prototype.sectionRank = function (opts) {
+    var rank = {};
+    var resolved = this.resolveCheckers(opts);
+    function keyFor(rule) {
+      return rule === "obscureRepeat" ? "obscure"
+        : rule === "sentenceCapitalization" ? "capitalization"
+        : rule === "terminalPunctuation" ? "punctuation"
+        : rule;
+    }
+    resolved.forEach(function (c, i) {
+      if (!c.enabled) return;
+      var key = keyFor(c.rule);
+      if (rank[key] === undefined) rank[key] = typeof c.order === "number" ? c.order : i;
+    });
+    resolved.forEach(function (c, i) {
+      var key = keyFor(c.rule);
+      if (rank[key] === undefined) rank[key] = typeof c.order === "number" ? c.order : i;
+    });
+    return rank;
+  };
+
+  // ---------- word classification, suggestions, and space-error fixes ----------
+
+  Checker.prototype._classify = function (word, dicts) {
+    if (word.length <= 1 || /[\p{N}_]/u.test(word)) return "ok";
+    var lower = spellingKey(word);
+    if (this.customWords.has(lower) || this.extraWords.has(lower)) return "ok";
+    var plain = word.normalize("NFC").replace(/\u2019/g, "'");
+    if (this._dictHas(plain, dicts) || this._dictHas(lower, dicts)) return "ok";
+    if (!/^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/.test(word)) return "unknown";
+    if (/^[A-Z][a-z'\u2019]+$/.test(word)
+      && Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) return "misspelled";
+    if (word !== word.toLowerCase()) return "unknown";
+    if (lower.length >= 3 && this._dictHas(plain.charAt(0).toUpperCase() + plain.slice(1), dicts)) return "unknown";
+    return "misspelled";
+  };
+
+  Checker.prototype.classify = function (word, opts) {
+    return this._classify(word, this._dictsFor(opts));
+  };
+
+  // Strict real-word check for outputs of splits and region rewrites.
+  // Only "a" and "I" are valid standalone one-letter English words.
+  Checker.prototype._tokenOk = function (word, dicts) {
+    if (!word) return false;
+    var lower = spellingKey(word);
+    if (lower.length === 1) return lower === "a" || lower === "i";
+    if (!/^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/.test(word)) return false;
+    if (this.customWords.has(lower) || this.extraWords.has(lower)) return true;
+    var plain = word.replace(/\u2019/g, "'");
+    if (this._dictHas(plain, dicts) || this._dictHas(lower, dicts)) return true;
+    return false;
+  };
+
+  Checker.prototype.tokenOk = function (word, opts) {
+    return this._tokenOk(word, this._dictsFor(opts));
+  };
+
+  Checker.prototype._wordFreqCost = function (lower) {
+    if (lower === "a" || lower === "i") return Math.log(4);
+    var r = null;
+    if (this.freqRank) {
+      r = this.freqRank.get(lower);
+      if (r === undefined && lower.indexOf("'") !== -1) {
+        r = this.freqRank.get(lower.replace(/'/g, ""));
+      }
+    }
+    if (typeof r === "number" && r > 0) return Math.log(r + 1);
+    if (STOPWORDS.has(lower)) return Math.log(50);
+    return Math.log(50000);
+  };
+
+  Checker.prototype._candidateFreqCost = function (candKey) {
+    if (candKey.indexOf(" ") === -1) return this._wordFreqCost(candKey);
+    var parts = candKey.split(" ");
+    var sum = 0;
+    for (var i = 0; i < parts.length; i++) sum += this._wordFreqCost(parts[i]);
+    // Modest prior favoring a single common word over an equally close split.
+    return sum + 0.5 * (parts.length - 1);
+  };
+
+  // Missing-space splits of a single misspelled word: "ofthe" -> "of the",
+  // "thecat" -> "the cat", "alot" -> "a lot", "iam" -> "I am".
+  Checker.prototype._splitCandidates = function (lower, dicts) {
+    if (lower.length < 3 || lower.length > MAX_SUGGEST_LENGTH) return [];
+    if (!/^[a-z]+(?:'[a-z]+)*$/.test(lower)) return [];
+    var twoWord = [];
+    for (var i = 1; i < lower.length; i++) {
+      var a = lower.slice(0, i);
+      var b = lower.slice(i);
+      if (!this._tokenOk(a, dicts) || !this._tokenOk(b, dicts)) continue;
+      // Avoid noisy two-letter + two-letter splits when neither is common.
+      var cost = this._wordFreqCost(a) + this._wordFreqCost(b);
+      twoWord.push({ text: polishPronounI(a + " " + b), parts: [a, b], cost: cost, dist: 1 });
+    }
+    twoWord.sort(function (x, y) { return x.cost - y.cost || x.text.localeCompare(y.text); });
+    if (twoWord.length) return twoWord;
+
+    // 3-word missing-space runs ("intheend" -> "in the end", "attheend" -> "at the end")
+    // only when all three pieces are common words and no 2-word split existed.
+    if (lower.length >= 6 && lower.length <= 20) {
+      var threeWord = [];
+      var maxCommonCost = Math.log(2501);
+      for (var p = 1; p < lower.length - 1; p++) {
+        var w1 = lower.slice(0, p);
+        if (!this._tokenOk(w1, dicts) || this._wordFreqCost(w1) > maxCommonCost) continue;
+        for (var q = p + 1; q < lower.length; q++) {
+          var w2 = lower.slice(p, q);
+          var w3 = lower.slice(q);
+          if (!this._tokenOk(w2, dicts) || !this._tokenOk(w3, dicts)) continue;
+          if (this._wordFreqCost(w2) > maxCommonCost || this._wordFreqCost(w3) > maxCommonCost) continue;
+          threeWord.push({
+            text: polishPronounI(w1 + " " + w2 + " " + w3),
+            parts: [w1, w2, w3],
+            cost: this._wordFreqCost(w1) + this._wordFreqCost(w2) + this._wordFreqCost(w3),
+            dist: 2,
+          });
+        }
+      }
+      threeWord.sort(function (x, y) { return x.cost - y.cost || x.text.localeCompare(y.text); });
+      return threeWord;
+    }
+    return [];
+  };
+
+  Checker.prototype._suggest = function (word, limit, dicts) {
+    if (word.length > MAX_SUGGEST_LENGTH) return [];
+    var lower = spellingKey(word);
+    var tag = this._dictTag(dicts);
+    var key = word + "\u0000" + tag;
+    if (!this.suggestionCache.has(key)) {
+      var seen = new Set();
+      var out = [];
+      var self = this;
+
+      function pushCandidate(cand) {
+        if (!cand) return;
+        var norm = spellingKey(cand);
+        if (!norm || norm === lower || seen.has(norm)) return;
+        if (norm.length === 1 && norm !== "a" && norm !== "i") return;
+        seen.add(norm);
+        out.push(cand);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) {
+        pushCandidate(this.autofixMap[lower]);
+      }
+
+      // Direct edit-distance-1 generation (transpositions, deletions,
+      // substitutions, and insertions) guarantees common words like "th" ->
+      // "the" or "teh" -> "the" are never dropped by typo-js's suggestion cap.
+      if (/^[a-z']+$/.test(lower) && lower.length <= 12) {
+        var alpha = "abcdefghijklmnopqrstuvwxyz'";
+        for (var t = 0; t < lower.length - 1; t++) {
+          if (lower[t] === lower[t + 1]) continue;
+          var swapped = lower.slice(0, t) + lower[t + 1] + lower[t] + lower.slice(t + 2);
+          if (this._dictHas(swapped, dicts)) pushCandidate(swapped);
+        }
+        for (var dIdx = 0; dIdx < lower.length; dIdx++) {
+          var deleted = lower.slice(0, dIdx) + lower.slice(dIdx + 1);
+          if (deleted.length >= 2 && this._dictHas(deleted, dicts)) pushCandidate(deleted);
+        }
+        for (var rIdx = 0; rIdx < lower.length; rIdx++) {
+          var pre = lower.slice(0, rIdx);
+          var post = lower.slice(rIdx + 1);
+          for (var aIdx = 0; aIdx < alpha.length; aIdx++) {
+            var ch = alpha[aIdx];
+            if (ch === lower[rIdx]) continue;
+            var rep = pre + ch + post;
+            if (this._dictHas(rep, dicts)) pushCandidate(rep);
+          }
+        }
+        for (var iIdx = 0; iIdx <= lower.length; iIdx++) {
+          var ipre = lower.slice(0, iIdx);
+          var ipost = lower.slice(iIdx);
+          for (var ia = 0; ia < alpha.length; ia++) {
+            var ins = ipre + alpha[ia] + ipost;
+            if (this._dictHas(ins, dicts)) pushCandidate(ins);
+          }
+        }
+      }
+
+      dicts.forEach(function (d) {
+        (d.suggest(lower, 16) || []).forEach(pushCandidate);
+      });
+
+      // Missing-space splits compete alongside single-word candidates.
+      var splits = this._splitCandidates(lower, dicts);
+      splits.slice(0, 4).forEach(function (sp) { pushCandidate(sp.text); });
+
+      var mappedKey = Object.prototype.hasOwnProperty.call(this.autofixMap, lower)
+        ? spellingKey(this.autofixMap[lower]) : null;
+
+      out.sort(function (a, b) {
+        var aa = spellingKey(a), bb = spellingKey(b);
+        var ma = aa === mappedKey ? 0 : 1;
+        var mb = bb === mappedKey ? 0 : 1;
+        if (ma !== mb) return ma - mb;
+        var da = editDistance(lower, aa);
+        var db = editDistance(lower, bb);
+        if (da !== db) return da - db;
+        var fa = self._candidateFreqCost(aa);
+        var fb = self._candidateFreqCost(bb);
+        if (Math.abs(fa - fb) > 1e-9) return fa - fb;
+        return sharedPrefixSuffixLength(lower, bb) - sharedPrefixSuffixLength(lower, aa)
+          || a.localeCompare(b);
+      });
+      this.suggestionCache.set(key, out.map(function (s) {
+        var styled = correctionStyle(word, s);
+        return s.indexOf(" ") !== -1 ? polishPronounI(styled) : styled;
+      }));
+    }
+    return this.suggestionCache.get(key).slice(0, limit || 3);
+  };
+
+  Checker.prototype.suggest = function (word, limit, opts) {
+    return this._suggest(word, limit, this._dictsFor(opts));
+  };
+
+  // Automatic edits need stronger evidence than display ranking. Never guess on
+  // an edit-distance tie among single-word dictionary candidates. When no
+  // distance-1 single-word fix exists, an unambiguous missing-space split
+  // ("ofthe" -> "of the", "thecat" -> "the cat") qualifies.
+  Checker.prototype._pickCorrection = function (word, dicts) {
+    if (this._classify(word, dicts) !== "misspelled") return null;
+    var lower = spellingKey(word);
+    if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) {
+      var mapped = this.autofixMap[lower];
+      return mapped ? correctionStyle(word, mapped) : null;
+    }
+    var raw = this._suggest(word, 32, dicts) || [];
+    var singleWords = raw.filter(function (s) {
+      if (s.indexOf(" ") !== -1) return false;
+      var plain = s.replace(/\u2019/g, "'");
+      return /^[a-z]+(?:'[a-z]+)*$/.test(plain) && this._dictHas(plain, dicts);
+    }, this);
+
+    var bestSingle = Infinity;
+    for (var i = 0; i < singleWords.length; i++) {
+      bestSingle = Math.min(bestSingle, editDistance(lower, spellingKey(singleWords[i])));
+    }
+
+    var splits = this._splitCandidates(lower, dicts).filter(function (sp) { return sp.dist === 1; });
+    var commonSplitCost = this.freqRank ? Math.log(2001) : Infinity;
+    var commonSplits = splits.filter(function (sp) {
+      return sp.parts.every(function (p) { return this._wordFreqCost(p) <= commonSplitCost; }, this);
+    }, this);
+
+    if (word.length >= 4 && bestSingle <= (word.length >= 5 ? 2 : 1)) {
+      var tied = singleWords.filter(function (s) {
+        return editDistance(lower, spellingKey(s)) === bestSingle;
+      });
+      if (tied.length === 1) {
+        // A distance-1 single-word guess that competes with a very common
+        // missing-space split ("thisis" -> "thesis" vs "this is", "aswell" ->
+        // "swell" vs "as well") is ambiguous; leave it for the panel.
+        if (bestSingle === 1 && commonSplits.length) return null;
+        return correctionStyle(word, tied[0]);
+      }
+      // Distance-1 tie among single words is genuinely ambiguous (e.g. catt -> cat/cart).
+      if (bestSingle === 1) return null;
+    }
+
+    // No single-word distance-1 fix: check unambiguous missing-space splits.
+    if (splits.length) {
+      var maxAutoWordCost = this.freqRank ? Math.log(15001) : Infinity;
+      var good = splits.filter(function (sp) {
+        return sp.parts.every(function (p) { return this._wordFreqCost(p) <= maxAutoWordCost; }, this);
+      }, this);
+      if (good.length === 1 && (bestSingle > 1 || word.length < 4)) {
+        return polishPronounI(correctionStyle(word, good[0].text));
+      }
+      if (good.length >= 2 && bestSingle > 1 && (good[1].cost - good[0].cost) >= 4.0) {
+        return polishPronounI(correctionStyle(word, good[0].text));
+      }
+    }
+    return null;
+  };
+
+  Checker.prototype.pickCorrection = function (word, opts) {
+    return this._pickCorrection(word, this._dictsFor(opts));
+  };
+
+  Checker.prototype.guessCorrection = function (word, opts) {
+    return this._pickCorrection(word, this._dictsFor(opts));
+  };
+
+  // Unique distance-1 rewrite of two adjacent single-space tokens: join into
+  // one dictionary word ("pro blem" -> "problem", "beauti ful" -> "beautiful")
+  // or shift the space to yield two valid dictionary words ("i fi" -> "if I",
+  // "thec at" -> "the cat", "th ecat" -> "the cat").
+  Checker.prototype._pickRegionFix = function (left, right, dicts) {
+    var original = left + " " + right;
+    var concat = left + right;
+    if (concat.length > MAX_SUGGEST_LENGTH) return null;
+    var originalLower = spellingKey(original);
+    var concatLower = spellingKey(concat);
+    if (!/^[a-z']+$/.test(concatLower)) return null;
+    var found = [];
+    var seen = new Set();
+    var self = this;
+
+    function consider(candidate) {
+      var key = spellingKey(candidate);
+      if (key === originalLower || seen.has(key)) return;
+      if (editDistance(originalLower, key) > 1) return;
+      seen.add(key);
+      found.push(candidate);
+    }
+
+    if (self._tokenOk(concatLower, dicts)) consider(concatLower);
+    for (var i = 1; i < concatLower.length; i++) {
+      var a = concatLower.slice(0, i);
+      var b = concatLower.slice(i);
+      if (self._tokenOk(a, dicts) && self._tokenOk(b, dicts)) consider(a + " " + b);
+    }
+    if (!found.length) return null;
+    var chosen = null;
+    if (found.length === 1) {
+      chosen = found[0];
+    } else {
+      // If a single joined dictionary word competes with a shifted split,
+      // prefer the joined word when both halves are short fragments; otherwise
+      // pick by clear frequency margin only if one candidate dominates.
+      var joined = found.filter(function (c) { return c.indexOf(" ") === -1; });
+      if (joined.length === 1 && found.length === 2) {
+        var other = found[0] === joined[0] ? found[1] : found[0];
+        if (self._candidateFreqCost(joined[0]) + 1.0 < self._candidateFreqCost(other)) {
+          chosen = joined[0];
+        }
+      }
+      if (!chosen) return null;
+    }
+    var styled = /^[A-Z][a-z'\u2019]*$/.test(left)
+      ? chosen.charAt(0).toUpperCase() + chosen.slice(1)
+      : chosen;
+    return polishPronounI(styled);
+  };
+
+  Checker.prototype.pickRegionFix = function (prev, miss, opts) {
+    return this._pickRegionFix(prev, miss, this._dictsFor(opts));
+  };
+
+  function isStraySingleLetter(word) {
+    return word.length === 1 && !/^[aAiI]$/.test(word);
+  }
+
+  // Examines single-space pairs around every misspelling — backward (prev, cur),
+  // forward (cur, next), and both-misspelled (cur, next) — to catch extra-space
+  // splits ("beauti ful" -> "beautiful", "toget her" -> "together", "abou t" ->
+  // "about") and shifted spaces ("i fi" -> "if I", "thec at" -> "the cat",
+  // "th ecat" -> "the cat") without overriding known single-word typos.
+  Checker.prototype.attachRegionFixes = function (text, words, issues, dicts) {
+    var byStart = new Map();
+    for (var i = 0; i < issues.length; i++) {
+      if (issues[i].kind === "word" && issues[i].classification === "misspelled") {
+        byStart.set(issues[i].start, issues[i]);
+      }
+    }
+    var self = this;
+
+    function maybeAttach(issue, fix) {
+      if (!issue || !fix) return;
+      if (!issue.regionFix) { issue.regionFix = fix; return; }
+      if (fix.automatic && !issue.regionFix.automatic) { issue.regionFix = fix; return; }
+      if (fix.automatic === issue.regionFix.automatic
+        && self._candidateFreqCost(spellingKey(fix.to)) < self._candidateFreqCost(spellingKey(issue.regionFix.to))) {
+        issue.regionFix = fix;
+      }
+    }
+
+    for (i = 0; i < words.length - 1; i++) {
+      var left = words[i], right = words[i + 1];
+      if (right.start !== left.end + 1 || text.charAt(left.end) !== " ") continue;
+      var leftKey = spellingKey(left.value);
+      var rightKey = spellingKey(right.value);
+      if (this.ignoredWords.has(leftKey) || this.ignoredWords.has(rightKey)) continue;
+
+      var leftMiss = left.cls === "misspelled";
+      var rightMiss = right.cls === "misspelled";
+      if (!leftMiss && !rightMiss) continue;
+
+      // Never let a shifted space override an established common typo (e.g. "to teh" -> "to the").
+      if (leftMiss && Object.prototype.hasOwnProperty.call(this.autofixMap, leftKey)) continue;
+      if (rightMiss && Object.prototype.hasOwnProperty.call(this.autofixMap, rightKey)) continue;
+
+      if (leftMiss && rightMiss) {
+        var bothTo = this._pickRegionFix(left.value, right.value, dicts);
+        if (bothTo) {
+          var bothFix = { start: left.start, end: right.end, to: bothTo, automatic: true };
+          maybeAttach(byStart.get(left.start), bothFix);
+          maybeAttach(byStart.get(right.start), bothFix);
+        }
+      } else if (!leftMiss && rightMiss && left.cls === "ok") {
+        var backTo = this._pickRegionFix(left.value, right.value, dicts);
+        if (backTo) {
+          var backAuto = spellingKey(left.value + " " + right.value) === "i fi"
+            || isStraySingleLetter(left.value);
+          maybeAttach(byStart.get(right.start), {
+            start: left.start, end: right.end, to: backTo, automatic: backAuto,
+          });
+        }
+      } else if (leftMiss && !rightMiss && right.cls === "ok") {
+        var fwdTo = this._pickRegionFix(left.value, right.value, dicts);
+        if (fwdTo) {
+          var fwdAuto = isStraySingleLetter(right.value);
+          maybeAttach(byStart.get(left.start), {
+            start: left.start, end: right.end, to: fwdTo, automatic: fwdAuto,
+          });
+        }
+      }
+    }
+  };
+
+  // ---------- main analysis entry point ----------
+
+  Checker.prototype.analyze = function (text, opts) {
+    var checkers = this.resolveCheckers(opts);
+    var rules = rulesFromCheckers(checkers);
+    var dicts = this.spellDictsOf(checkers);
+    this._lastSpellDicts = dicts;
+    var params = {
+      echoWindowWords: this.echoWindowWords,
+      echoCommonRank: this.echoCommonRank,
+      obscureRank: this.obscureRank,
+    };
+    checkers.forEach(function (c) {
+      Object.keys(c.params || {}).forEach(function (k) { params[k] = c.params[k]; });
+    });
+
+    var issues = [];
+    var words = [];
+    var excludedList = this.excludedRanges(text, opts);
+    var excluded = rangeCursor(excludedList);
+    var capsObs = (rules.caps || rules.sentenceCapitalization)
+      ? this._capsObservationsWithRanges(text, excludedList, dicts)
+      : null;
+    var starts = rules.sentenceCapitalization
+      ? this._strictSentenceStarts(text, capsObs, excludedList)
+      : null;
+
+    TOKEN_RE.lastIndex = 0;
+    var m;
+    while ((m = TOKEN_RE.exec(text)) !== null) {
+      if (excluded(m.index, m.index + m[0].length)) continue;
+      if (m[1] !== undefined) {
+        var cls = this._classify(m[1], dicts);
+        words.push({ value: m[1], start: m.index, end: m.index + m[1].length, cls: cls });
+        var lower = spellingKey(m[1]);
+        if (this.ignoredWords.has(lower)) continue;
+        var expected = null;
+        if (rules.culture && m[1] === lower && !this.customWords.has(lower) && !this.extraWords.has(lower)) {
+          expected = this.cultureWords.has(lower)
+            ? lower.charAt(0).toUpperCase() + lower.slice(1)
+            : cultureExpected(lower);
+          if (!expected && cls === "unknown"
+            && this._dictHas(lower.charAt(0).toUpperCase() + lower.slice(1), dicts)) {
+            expected = lower.charAt(0).toUpperCase() + lower.slice(1);
+          }
+          if (!expected && cls === "misspelled" && lower.length >= 3
+            && this._dictHas(lower.toUpperCase(), dicts)) {
+            expected = lower.toUpperCase();
+          }
+        }
+        if (expected) {
+          issues.push({ kind: "culture", value: m[1], start: m.index, end: m.index + m[1].length, classification: "culture", expected: expected });
+        } else if (cls !== "ok" && rules[cls]) {
+          issues.push({ kind: "word", value: m[1], start: m.index, end: m.index + m[1].length, classification: cls });
+        } else if (starts && (starts.has(m.index) || m[1] === "i") && cls === "ok") {
+          issues.push({ kind: "capitalization", value: m[1], start: m.index, end: m.index + m[1].length, classification: "capitalization" });
+        }
+      } else if (rules.doublespace) {
+        var run = classifySpaceRun(text, m.index, m[2].length);
+        if (run) {
+          issues.push({ kind: "doublespace", value: m[2], start: m.index, end: m.index + m[2].length, collapseTo: run.collapseTo });
+        }
+      }
+    }
+
+    if (rules.misspelled) this.attachRegionFixes(text, words, issues, dicts);
+    var phraseCovered = rules.echo
+      ? this.addPhraseRepetitionIssues(text, words, excludedList, issues, params.echoWindowWords)
+      : new Set();
+    if (rules.echo || rules.obscureRepeat) {
+      this.addRepetitionIssues(words, rules, issues, phraseCovered, params);
+    }
+    if (rules.terminalPunctuation) {
+      var trimmed = text.replace(/\s+$/, "");
+      if (trimmed.length && !TERMINAL_PUNCT_RE.test(trimmed)
+        && !excluded(trimmed.length - 1, trimmed.length)) {
+        issues.push({ kind: "punctuation", value: trimmed.slice(-1), start: trimmed.length - 1, end: trimmed.length, classification: "punctuation" });
+      }
+    }
+    if (rules.caps) {
+      var flaggedRanges = issues
+        .map(function (it) { return [it.start, it.end]; })
+        .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+      var flaggedCursor = rangeCursor(flaggedRanges);
+      this._capsDeparturesFrom(text, capsObs).forEach(function (c) {
+        if (!flaggedCursor(c.start, c.end)) issues.push(c);
+      });
+    }
+    if (opts && typeof opts.caret === "number") {
+      issues = hideTypingWord(issues, text, opts.caret);
+    }
+    return issues;
+  };
+
+  // ---------- single-word, backward, and bulk fix entry points ----------
+
+  Checker.prototype.nearestMisspellingBehind = function (text, caret, opts) {
+    var issues = this.analyze(text, opts);
+    var best = null;
+    for (var i = 0; i < issues.length; i++) {
+      var issue = issues[i];
+      if (issue.kind !== "word" || issue.classification !== "misspelled") continue;
+      if (issue.start > caret) continue;
+      if (!best || issue.start > best.start) best = issue;
+    }
+    return best;
+  };
+
+  // Stop at the nearest misspelling behind the caret; if it is ambiguous,
+  // leave it alone rather than jumping to an unrelated older word out of view.
+  Checker.prototype.applyNearestBackwardFix = function (textarea, opts) {
+    if (textarea.readOnly || textarea.disabled
+      || textarea.selectionStart !== textarea.selectionEnd) return { applied: false };
+    var analyzeOpts = Object.assign({}, opts || {});
+    delete analyzeOpts.caret;
+    var caret = textarea.selectionStart;
+    var text = textarea.value;
+    if (rangeCursor(this.excludedRanges(text, analyzeOpts))(caret)) return { applied: false };
+    var dicts = this.spellDictsFor(analyzeOpts);
+    var issue = this.nearestMisspellingBehind(text, caret, analyzeOpts);
+    if (!issue) return { applied: false };
+    var span = null;
+    if (issue.regionFix) {
+      if (issue.regionFix.automatic) span = issue.regionFix;
+    } else {
+      var correction = this._pickCorrection(issue.value, dicts);
+      if (correction) span = { start: issue.start, end: issue.end, to: correction };
+    }
+    if (!span) return { applied: false, issue: issue };
+    var applied = applyEdits(textarea, [span]);
+    return { applied: applied, from: text.slice(span.start, span.end), to: span.to, offset: span.start };
+  };
+
+  // Plans all safe fixes from one analysis pass so exclusions, ignored words,
+  // and per-checker settings match highlights identically.
+  Checker.prototype.localFix = function (text, opts) {
+    var analyzeOpts = Object.assign({}, opts || {});
+    delete analyzeOpts.caret;
+    var checkers = this.resolveCheckers(analyzeOpts);
+    var rules = rulesFromCheckers(checkers);
+    var dicts = this.spellDictsOf(checkers);
+    var issues = this.analyze(text, analyzeOpts);
+    var excludedList = this.excludedRanges(text, analyzeOpts);
+    var starts = rules.sentenceCapitalization
+      ? this._strictSentenceStarts(text, this._capsObservationsWithRanges(text, excludedList, dicts), excludedList)
+      : new Set();
+    var edits = [];
+    var wordChanges = [];
+    var spaceRuns = 0;
+
+    issues.forEach(function (issue) {
+      var edit = null;
+      if (issue.kind === "word" && issue.classification === "misspelled") {
+        if (issue.regionFix) {
+          if (issue.regionFix.automatic) edit = issue.regionFix;
+        } else {
+          var correction = this._pickCorrection(issue.value, dicts);
+          if (correction) edit = { start: issue.start, end: issue.end, to: correction };
+        }
+      } else if (issue.kind === "capitalization") {
+        edit = { start: issue.start, end: issue.end, to: issue.value.charAt(0).toUpperCase() + issue.value.slice(1) };
+      } else if (issue.kind === "doublespace") {
+        edit = { start: issue.start, end: issue.end, to: issue.collapseTo, spacing: true };
+      }
+      if (edit && starts.has(edit.start) && !edit.spacing) {
+        edit = Object.assign({}, edit, { to: edit.to.charAt(0).toUpperCase() + edit.to.slice(1) });
+      }
+      if (edit) edits.push(edit);
+    }, this);
+
+    var plan = planEdits(text, edits);
+    plan.edits.forEach(function (edit) {
+      if (edit.spacing) spaceRuns++;
+      else wordChanges.push({ from: text.slice(edit.start, edit.end), to: edit.to, offset: edit.start });
+    });
+    return { text: plan.text, wordChanges: wordChanges, spaceRuns: spaceRuns, edits: plan.edits };
+  };
+
+  Checker.prototype.applyFixes = function (textarea, opts) {
+    var fix = this.localFix(textarea.value, opts);
+    fix.applied = applyEdits(textarea, fix.edits);
+    return fix;
+  };
+
+  // Re-analyzes at click time and replaces complete, still-active issue spans.
+  Checker.prototype.applyWordReplacement = function (textarea, word, replacement, opts) {
+    var analyzeOpts = Object.assign({}, opts || {});
+    delete analyzeOpts.caret;
+    var edits = this.analyze(textarea.value, analyzeOpts).filter(function (issue) {
+      return (issue.kind === "word" || issue.kind === "culture") && issue.value === word;
+    }).map(function (issue) {
+      return { start: issue.start, end: issue.end, to: replacement };
+    });
+    return applyEdits(textarea, edits);
+  };

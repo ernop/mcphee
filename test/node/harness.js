@@ -2,12 +2,13 @@
 //
 // What lives here:
 //   - makeSandbox(): a minimal browser-ish VM context with the library and
-//     Typo loaded, localStorage stubbed, and fetch served from local files.
+//     Typo loaded, localStorage stubbed, fetch served from local files, and
+//     document.execCommand("insertText") wired for native undo-preserving edits.
 //   - ok/eq/finish: assertion counters with the ok/FAIL output convention.
 //   - Caret notation: tests describe textarea states as plain strings with a
 //     "|" marking the caret ("teh |cat"), so expectations read as pictures of
 //     the textarea instead of offset arithmetic.
-//   - fakeTextarea(): the minimal textarea surface applyFixes needs.
+//   - fakeTextarea(): the minimal textarea surface applyFixes/applyEdits need.
 "use strict";
 const fs = require("fs");
 const path = require("path");
@@ -18,6 +19,28 @@ const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
 
 function makeSandbox() {
   const storage = new Map();
+  const doc = {
+    activeElement: null,
+    hidden: false,
+    addEventListener() {},
+    removeEventListener() {},
+    execCommand(command, unused, replacement) {
+      const area = doc.activeElement;
+      if (!area) return false;
+      if (command === "undo") {
+        if (!area.history || !area.history.length) return false;
+        area.value = area.history.pop();
+        return true;
+      }
+      if (command !== "insertText") return false;
+      if (area.history) area.history.push(area.value);
+      area.value = area.value.slice(0, area.selectionStart)
+        + replacement + area.value.slice(area.selectionEnd);
+      area.selectionStart = area.selectionEnd = area.selectionStart + replacement.length;
+      if (area.dispatchEvent) area.dispatchEvent(new sandbox.Event("input"));
+      return true;
+    },
+  };
   const sandbox = {
     console,
     localStorage: {
@@ -26,7 +49,7 @@ function makeSandbox() {
       removeItem: (k) => storage.delete(k),
     },
     window: {},
-    document: undefined,
+    document: doc,
     Event: class Event { constructor(type) { this.type = type; } },
     setTimeout, clearTimeout, setInterval, clearInterval,
   };
@@ -38,6 +61,7 @@ function makeSandbox() {
     const rel = String(url).replace(/^.*vendor\//, "vendor/");
     return Promise.resolve({ ok: true, text: () => Promise.resolve(read(rel)) });
   };
+  sandbox.fakeTextarea = (value, caret) => fakeTextarea(value, caret, doc);
   return sandbox;
 }
 
@@ -69,19 +93,40 @@ function toNotation(text, caret) {
   return text.slice(0, caret) + "|" + text.slice(caret);
 }
 
-function fakeTextarea(value, caret) {
-  return {
+function fakeTextarea(value, caret, doc) {
+  const listeners = new Map();
+  const area = {
     value,
     selectionStart: caret,
     selectionEnd: caret,
-    focus() {},
-    setSelectionRange(s, e) { this.selectionStart = s; this.selectionEnd = e; },
-    setRangeText(replacement, start, end) {
-      this.value = this.value.slice(0, start) + replacement + this.value.slice(end);
-      this.selectionStart = this.selectionEnd = start + replacement.length;
+    selectionDirection: "none",
+    scrollTop: 0,
+    scrollLeft: 0,
+    readOnly: false,
+    disabled: false,
+    history: [],
+    focus() { if (doc) doc.activeElement = this; },
+    setSelectionRange(s, e, d) {
+      this.selectionStart = s;
+      this.selectionEnd = e;
+      if (d !== undefined) this.selectionDirection = d;
     },
-    dispatchEvent() {},
+    setRangeText() {
+      throw new Error("Non-undoable setRangeText fallback must not run");
+    },
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (listeners.has(type)) listeners.get(type).delete(fn);
+    },
+    dispatchEvent(ev) {
+      if (listeners.has(ev.type)) listeners.get(ev.type).forEach((fn) => fn(ev));
+    },
   };
+  area.focus();
+  return area;
 }
 
 module.exports = { root, read, makeSandbox, ok, eq, finish, fromNotation, toNotation, fakeTextarea };

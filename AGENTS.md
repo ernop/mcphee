@@ -8,8 +8,8 @@ this tree.
 
 personalized-spelling: a personal, customizable, minimal spellchecker — plus some other fun
 stuff: detection of repeated obscure words, detection of mistaken nearby word
-reuse, and better spellchecking than the pitiful checkers Google and Apple
-ship. Product description for users is in [README.md](README.md).
+reuse, and better spellchecking than the default Firefox and Windows checkers.
+Product description for users is in [README.md](README.md).
 
 The project's internal name is **McPhee-personal-spellchecker** (package name
 `mcphee-personal-spellchecker`, lowercased per npm rules). The user-facing
@@ -78,17 +78,21 @@ Technical:
   correctness invariants, extension design, versioning.
 - [CHANGELOG.md](CHANGELOG.md) — version history. Bump the version on every
   behavior change.
-- [extension/README.md](extension/README.md) — McPhee Guard (Firefox):
-  build, load, teach.
 - [personalize-spelling-mcphee/README.md](personalize-spelling-mcphee/README.md)
-  — the spelling add-on: build, load, allow a form.
+  — the unified Firefox add-on (checking, highlighting, and optional
+  per-form hard submit blocking): build, load, allow a form, guard submit.
+- `src/` + `scripts/build.js` — modular authoring sources (`01-constants.js`
+  through `08-dock-guard.js`) concatenated into the checked-in `mcphee.js`
+  drop-in bundle via `npm run build` (verified by `npm test`). `scripts/sync-hosts.sh`
+  copies built drop-in assets verbatim into host directories.
 - `test/` — two layers, split by what each can see:
   - `test/node/` — analysis-layer suites in a VM sandbox: rules, exclusion
     zones, caret mapping written in caret notation ("|" marks the caret,
     so every expectation is a picture of the textarea, never offset
     arithmetic), in-progress-word display, Control-tap backward fix,
-    checker optionsets (enable / order / params, two dictionaries), and
-    caps style (report, conversion, partial application, departures).
+    checker optionsets (enable / order / params, two dictionaries), caps
+    style (report, conversion, partial application, departures), and
+    corrections / space-error / remote-sync regressions (`corrections.js`).
     Run: `npm test`.
   - `test/browser/suite.py` — Playwright suite for what Node cannot see:
     overlay visibility, wrap-parity integrity across a content matrix,

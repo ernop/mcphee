@@ -21,8 +21,9 @@ inspired by an author's personal tools to improve his writing, it also:
   not marked misspelled; it is checked once you leave it. Tap Control
   (nothing else) to apply the best guess to the nearest misspelling behind
   the caret; tap Control again for the one before that. A misspelling can
-  be a letter that slipped across a space (i fi → if I); that is fixed as
-  the local pair, not as the fragment alone. Fixes never destroy
+  also be a missing, extra, or shifted space (ofthe → of the, beauti ful →
+  beautiful, i fi → if I); space-boundary errors are fixed as the local pair,
+  not as the fragment alone. Fixes never destroy
   your undo history — Ctrl+Z always works, including to undo a Control-tap
   guess.
 - **Repetition detection**, inspired by John McPhee, who ran Kedit's `All`
@@ -56,19 +57,17 @@ inspired by an author's personal tools to improve his writing, it also:
 - **Verified highlighting**: the overlay checks its own accuracy after
   every change and hides itself rather than ever show a highlight in the
   wrong place.
-- **A hard-blocking form guard** and a Firefox extension: teach it which
-  submit buttons must refuse text containing misspellings — built for
-  sites where a typo can't be fixed after posting. No override, no escape
-  hatch; fix the word or add it to your dictionary.
 - **A Firefox add-on for forms on the web** (personalized-spelling):
   you allow certain boxes on certain sites; only those get
   personalized-spelling — the same checks, the same one-click fixes, the
   same personal dictionary. It docks beside the form; a + opens the
   suggestions, and a second click shrinks it. Several allowed forms on one
   page each have their own +. You can switch a site to a side-of-window
-  sidebar instead; that choice is remembered per site. This add-on does
-  not block submit (that is the Guard). personalized-spelling is not
-  watching the rest of the page.
+  sidebar instead; that choice is remembered per site. For any allowed form,
+  you can also teach it which submit button must refuse text containing
+  misspellings — built for sites where a typo can't be fixed after posting,
+  with no override or escape hatch: fix the word or add it to your
+  dictionary. personalized-spelling is not watching the rest of the page.
 
 ## For the technically curious
 

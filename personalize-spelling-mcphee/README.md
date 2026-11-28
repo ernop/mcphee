@@ -1,9 +1,9 @@
 # personalized-spelling (Firefox)
 
-Puts personalized-spelling on form inputs you have allowed. Product description:
+Puts personalized-spelling on form inputs you have allowed, with optional
+per-form hard submit blocking (merged from the retired `extension/` Guard
+add-on in v0.3.0). Product description:
 [docs/personalize-spelling-mcphee.md](../docs/personalize-spelling-mcphee.md).
-
-This add-on does not block submit. That is the Guard (`extension/`).
 
 ## Build (required before first load)
 
@@ -44,20 +44,36 @@ that site to a side-of-window drawer is remembered per site.
 Field text is unread until that field is allowed. Dictionary files load
 only after this origin has at least one allowed field.
 
-The personal dictionary is `mcphee_dict` in extension storage — the same
-list Guard uses in this browser.
+## Guard a submit button (optional, per allowed form)
+
+For any allowed form listed in the popup:
+
+1. Click **block submit** on that form's row.
+2. Click the submit / post button on the page.
+
+Clicks on that button and Ctrl/Cmd+Enter inside the guarded form are blocked
+in the capture phase whenever misspellings remain. A toast lists the
+misspelled words with `+ dict` buttons. There is no override: fix the words
+or add them to the dictionary. Click **remove guard** in the popup to stop
+blocking that form.
+
+## Personal dictionary and optional sync
+
+The personal dictionary (`mcphee_dict`), ignored words (`mcphee_ignored`),
+and not-rare words (`mcphee_notrare`) live in `storage.local`, shared across
+all sites in this browser profile. Clicking **Sync** in the popup lets you
+configure an optional self-hosted dictionary hub URL (using the library's
+`options.remote` JSON contract).
 
 ## Notes
 
 - Selectors prefer `data-testid` / `id` / `aria-label` and are resolved
   when the box appears, so SPA re-renders (a reply modal opening) pick it
   up.
-- @handles, #hashtags, and URLs are exclusion zones, same idea as Guard.
+- @handles, #hashtags, and URLs are exclusion zones (plain words joined by a
+  period like `hello.teh` are not treated as domains).
 - If a contenteditable highlight cannot be proven to sit on the analyzed
-  word, highlighting hides (fail closed). The suggestions sidebar still
+  word, highlighting hides (fail closed). The suggestions panel still
   lists the issues.
-- Listed on addons.mozilla.org (public catalog). Version 0.2.1 is in
-  Mozilla review; after approval anyone can install it from
+- Listed on addons.mozilla.org (public catalog):
   https://addons.mozilla.org/firefox/addon/personalized-spelling/
-  Developer status:
-  https://addons.mozilla.org/en-US/developers/addon/personalized-spelling/versions/6413293
