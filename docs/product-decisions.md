@@ -710,6 +710,8 @@ Linked from [AGENTS.md](../AGENTS.md).
     double/single spacing, caps, etc should be done via buttons and more
     intentional actions please.").
   - Complete all `mcphee` work before syncing or re-releasing host projects.
+- Creator reviewed the live 3.14.0 demo and approved the new UI strings,
+  `README.md` addition, and `amo-metadata.json` note ("great it's good.").
 - Agent's implementation notes, not the creator's statements:
   - Shipped in `3.14.0`: vendored `vendor/wordfreq/en-bigrams.txt` (100,000
     unique case-folded bigrams compiled from Norvig's Google Web Trillion

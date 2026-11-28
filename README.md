@@ -38,6 +38,10 @@ inspired by an author's personal tools to improve his writing, it also:
 - **A concordance view**: every occurrence of any word with the gaps
   between them, plus an automatic report ranking which repeated words bunch
   suspiciously.
+- **Word-origin view and Anglo-Saxon equivalents**: toggle a color overlay
+  showing each word's language family (Old English, Old Norse, French, Latin,
+  Greek, and more), filter by family, and replace borrowed words with living
+  Germanic equivalents in one click.
 - **Proper nouns caught by omission**: if the dictionary rejects "jupiter"
   but knows "Jupiter", that's proof it's a proper noun written lowercase —
   one click capitalizes it. Same for "nasa" → NASA, "friday" → Friday,

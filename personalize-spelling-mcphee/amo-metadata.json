@@ -20,6 +20,6 @@
   ],
   "version": {
     "license": "MIT",
-    "approval_notes": "Form text is read only after the user allows a specific field on a site. No page content is sent off the machine; an optional user-configured dictionary hub URL in the popup only syncs personal dictionary word lists when explicitly entered by the user. Bundled files: typo-js (typo.min.js, upstream minified), Hunspell en_US aff/dic (original and 2026), Norvig wordfreq list, mcphee.js/css copied in by build.sh. data_collection_permissions is none."
+    "approval_notes": "Form text is read only after the user allows a specific field on a site. No page content is sent off the machine; an optional user-configured dictionary hub URL in the popup only syncs personal dictionary word lists when explicitly entered by the user. Bundled files: typo-js (typo.min.js, upstream minified), Hunspell en_US aff/dic (original and 2026), Norvig wordfreq list (en-30k.txt) and bigram table (en-bigrams.txt), Wiktionary/WordNet word-origin table (en-origins.txt), mcphee.js/css copied in by build.sh. data_collection_permissions is none."
   }
 }
