@@ -10,7 +10,7 @@
   ];
 
   Checker.prototype.renderHtml = function (text, opts) {
-    var issues = this.analyze(text, opts);
+    var issues = this.analyze(text, Object.assign({}, opts || {}, { includeFixes: false }));
     issues.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
     var out = [];
     var last = 0;

@@ -1,4 +1,4 @@
-  var VERSION = "3.14.0";
+  var VERSION = "3.14.1";
 
   // Keep accented words, contractions, and identifiers intact while preserving
   // UTF-16 offsets for textarea selections.

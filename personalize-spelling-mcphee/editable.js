@@ -360,7 +360,7 @@
       }
       var issues;
       try {
-        var optsForRun = Object.assign({}, renderOpts, { caret: typingCaretOf(el) });
+        var optsForRun = Object.assign({}, renderOpts, { caret: typingCaretOf(el), includeFixes: false });
         issues = checker.analyze(text, optsForRun);
       } catch (err) {
         integrityFailed = true;

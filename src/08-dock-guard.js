@@ -81,9 +81,13 @@
         try { localStorage.setItem(storageKey, m); } catch (e) { /* private mode */ }
         applyMode();
         if (mode === "drawer") api.openDrawer();
+        else if (api.panel) api.panel.refresh();
       },
       openDrawer: function () {
-        if (mode === "drawer") drawer.classList.add("mcphee-drawer-open");
+        if (mode === "drawer") {
+          drawer.classList.add("mcphee-drawer-open");
+          if (api.panel) api.panel.refresh();
+        }
       },
       closeDrawer: function () { drawer.classList.remove("mcphee-drawer-open"); },
       toggleDrawer: function () {
@@ -138,8 +142,9 @@
 
     function blockedFields() {
       var blocked = [];
+      var guardOpts = Object.assign({}, analyzeOpts, { includeFixes: false });
       fields.forEach(function (field) {
-        var issues = self.analyze(field.value, analyzeOpts).filter(function (issue) {
+        var issues = self.analyze(field.value, guardOpts).filter(function (issue) {
           return issueMatches(issue, blockOn);
         });
         if (issues.length) blocked.push({ field: field, issues: issues });

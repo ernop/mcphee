@@ -314,6 +314,7 @@
         panelWrap.classList.add("mcphee-ext-dock-open");
       }
       position();
+      if (open) panel.refresh();
     }
 
     toggle.addEventListener("click", function (ev) {
@@ -467,7 +468,7 @@
   }
 
   function guardMisspellings(text) {
-    return checker.analyze(text, { profile: "casual" }).filter(function (issue) {
+    return checker.analyze(text, { profile: "casual", includeFixes: false }).filter(function (issue) {
       return issue.classification === "misspelled";
     });
   }

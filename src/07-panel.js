@@ -136,7 +136,7 @@
 
     function selectButton(match) {
       return button("select", "mcphee-panel-select", function () {
-        var current = self.analyze(textarea.value, analyzeOpts).find(match);
+        var current = self.analyze(textarea.value, Object.assign({}, analyzeOpts, { includeFixes: false })).find(match);
         if (!current) return;
         textarea.focus({ preventScroll: true });
         textarea.setSelectionRange(current.start, current.end);
@@ -929,7 +929,7 @@
             return i.kind === "capitalization" && i.start === issue.start && i.value === issue.value;
           };
           var capBtn = button("Capitalize", "mcphee-panel-suggestion", function () {
-            var current = self.analyze(textarea.value, analyzeOpts).find(sameCap);
+            var current = self.analyze(textarea.value, Object.assign({}, analyzeOpts, { includeFixes: false })).find(sameCap);
             if (current) {
               applyEdits(textarea, [{
                 start: current.start,
@@ -973,7 +973,7 @@
           };
           var cFix = button(gapIssue ? visibleSpaces(issue.expected) : issue.expected, "mcphee-panel-suggestion", function () {
             var value = textarea.value;
-            var current = self.analyze(value, analyzeOpts).find(sameCaps);
+            var current = self.analyze(value, Object.assign({}, analyzeOpts, { includeFixes: false })).find(sameCaps);
             if (!current) return;
             capsCommit(value.slice(0, current.start) + current.expected + value.slice(current.end));
           });
@@ -995,7 +995,7 @@
         slabel.className = "mcphee-panel-word mcphee-panel-word-doublespace";
         slabel.textContent = doubleSpaces + " extra-space run" + (doubleSpaces === 1 ? "" : "s");
         var collapseBtn = button("collapse", "mcphee-panel-suggestion", function () {
-          var edits = self.analyze(textarea.value, analyzeOpts).filter(function (issue) {
+          var edits = self.analyze(textarea.value, Object.assign({}, analyzeOpts, { includeFixes: false })).filter(function (issue) {
             return issue.kind === "doublespace";
           }).map(function (issue) {
             return { start: issue.start, end: issue.end, to: issue.collapseTo };
@@ -1127,20 +1127,38 @@
       return span ? span.start + ":" + span.end : "";
     }
 
+    function isContainerVisible() {
+      if (!container.isConnected) return false;
+      if (typeof container.getClientRects === "function") {
+        return container.getClientRects().length > 0;
+      }
+      return true;
+    }
+
     var debounceTimer = null;
     function onInput() {
       clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(render, 400);
+      if (!isContainerVisible()) return;
+      debounceTimer = setTimeout(function () {
+        if (detached || !isContainerVisible()) return;
+        render();
+      }, 400);
     }
     var viewportTimer = null;
     function onViewportChange() {
       clearTimeout(viewportTimer);
-      viewportTimer = setTimeout(updateViewport, 120);
+      if (!isContainerVisible()) return;
+      viewportTimer = setTimeout(function () {
+        if (detached || !isContainerVisible()) return;
+        updateViewport();
+      }, 120);
     }
     var caretTimer = null;
     function onCaretMove() {
       clearTimeout(caretTimer);
+      if (!isContainerVisible()) return;
       caretTimer = setTimeout(function () {
+        if (detached || !isContainerVisible()) return;
         var key = panelCaretWordKey();
         if (key !== lastPanelCaretWord) render();
         else updateCaretRow(true);
@@ -1157,7 +1175,7 @@
     textarea.addEventListener("click", onCaretMove);
     document.addEventListener("selectionchange", onPanelSelectionChange);
     applyRuleState();
-    render();
+    if (isContainerVisible()) render();
 
     return {
       refresh: render,

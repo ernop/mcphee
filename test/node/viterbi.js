@@ -56,6 +56,37 @@ async function main() {
     "Viterbi never overrides COMMON_TYPOS ('go to teh' -> 'go to the')");
   H.eq(sw.localFix("the rapy").text, "the rapy",
     "Viterbi leaves ambiguous valid-word join 'the rapy' manual");
+  H.eq(sw.localFix("happines").text, "happiness",
+    "Viterbi single-token pre-gate preserves normal single-word fixes like 'happines'");
+
+  // Typing performance and isolation checks: renderHtml, decodePhraseWindow,
+  // _contextualRank, and typing-word caret spans never trigger Hunspell d.suggest().
+  let suggestCalls = 0;
+  const origSuggest = sw.dict.suggest;
+  const orig2026Suggest = sw.dicts.y2026.suggest;
+  sw.dict.suggest = function () { suggestCalls++; return origSuggest.apply(this, arguments); };
+  sw.dicts.y2026.suggest = function () { suggestCalls++; return orig2026Suggest.apply(this, arguments); };
+  try {
+    const typingSample = "A highly detailed photograph of a cathedral illuminating cobblestones.";
+    for (let i = 1; i <= typingSample.length; i++) {
+      sw.renderHtml(typingSample.slice(0, i), { caret: i, profile: "standard" });
+    }
+    H.eq(suggestCalls, 0, "character-by-character renderHtml never calls Hunspell d.suggest()");
+
+    sw.decodePhraseWindow("illuminatin cobbleston");
+    sw._contextualRank("ot", "going", "sleep", sw._dictsFor());
+    H.eq(suggestCalls, 0, "decodePhraseWindow and _contextualRank never call Hunspell d.suggest()");
+
+    const partialAtCaret = sw.analyze("I am going ot sleep and illuminatin", { caret: 35, profile: "standard" });
+    const earlierFix = partialAtCaret.find((it) => it.value === "ot");
+    H.ok(earlierFix && earlierFix.contextFix && earlierFix.contextFix.to === "to",
+      "analyze({ caret }) keeps Viterbi fixes for completed earlier words");
+    H.ok(!partialAtCaret.some((it) => it.value === "illuminatin"),
+      "analyze({ caret }) suppresses the in-progress word at the caret");
+  } finally {
+    sw.dict.suggest = origSuggest;
+    sw.dicts.y2026.suggest = orig2026Suggest;
+  }
 
   // Control-tap stays spelling-only by default (creator decision 2026-11-28):
   // it fixes context-disambiguated misspellings and space slips, but never

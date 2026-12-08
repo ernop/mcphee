@@ -154,27 +154,23 @@
     if (!prevLower && !nextLower) return null;
     var lower = spellingKey(word);
     if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) return null;
-    var raw = this._suggest(word, 24, dicts);
+    var raw = this._editDistance1Words(lower, dicts);
     if (raw.length < 2) return null;
 
     var cands = [];
     var anyBigramHit = false;
     for (var i = 0; i < raw.length; i++) {
-      var cand = raw[i];
-      if (cand.indexOf(" ") !== -1) continue;
-      var norm = spellingKey(cand);
-      var d = editDistance(lower, norm);
-      if (d > 2) continue;
+      var norm = raw[i];
       if (!this._tokenOk(norm, dicts)) continue;
       var hitL = prevLower ? this._hasBigram(prevLower, norm) : false;
       var hitR = nextLower ? this._hasBigram(norm, nextLower) : false;
       if (hitL || hitR) anyBigramHit = true;
       var ch = channelCost(lower, norm);
       var lm = this.lmCost(prevLower, norm) + (nextLower ? this.lmCost(norm, nextLower) : 0);
-      cands.push({ text: cand, norm: norm, dist: d, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
+      cands.push({ text: correctionStyle(word, norm), norm: norm, dist: 1, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
     }
     if (!anyBigramHit || cands.length < 2) return null;
-    cands.sort(function (a, b) { return a.score - b.score || a.dist - b.dist; });
+    cands.sort(function (a, b) { return a.score - b.score || a.norm.localeCompare(b.norm); });
     var best = cands[0];
     var second = cands[1];
     var margin = second.score - best.score;
@@ -255,12 +251,20 @@
         }
       }
       if (allowCharEdit && chunk.length >= 2 && chunk.length <= 12 && !self._tokenOk(chunk, dicts)) {
-        var sug = self._suggest(chunk, 8, dicts);
-        for (var si = 0; si < sug.length; si++) {
-          var s = spellingKey(sug[si]);
-          if (s.indexOf(" ") !== -1 || !self._tokenOk(s, dicts)) continue;
-          var d = editDistance(chunk, s);
-          if (d <= 1) add(s, channelCost(chunk, s), 1);
+        var ed1 = self._editDistance1Words(chunk, dicts);
+        if (ed1.length) {
+          var ranked = [];
+          for (var si = 0; si < ed1.length; si++) {
+            var s = ed1[si];
+            if (!self._tokenOk(s, dicts)) continue;
+            var ec = channelCost(chunk, s);
+            ranked.push({ word: s, editCost: ec, rank: ec + self._unigramBits(s) });
+          }
+          ranked.sort(function (a, b) { return a.rank - b.rank || a.word.localeCompare(b.word); });
+          var cap = Math.min(ranked.length, 8);
+          for (var ri = 0; ri < cap; ri++) {
+            add(ranked[ri].word, ranked[ri].editCost, 1);
+          }
         }
       }
       chunkCache.set(key, out);
@@ -379,10 +383,11 @@
 
   // Runs phrase-level Viterbi decoding over multi-token misspelling clusters
   // and context-disambiguated single misspellings after pair region fixes.
-  Checker.prototype.attachViterbiFixes = function (text, words, issues, dicts) {
+  Checker.prototype.attachViterbiFixes = function (text, words, issues, dicts, typingSpan) {
     var byStart = new Map();
     for (var i = 0; i < issues.length; i++) {
       if (issues[i].kind === "word" && issues[i].classification === "misspelled") {
+        if (typingSpan && issues[i].start >= typingSpan.start && issues[i].end <= typingSpan.end) continue;
         byStart.set(issues[i].start, issues[i]);
       }
     }
@@ -393,7 +398,7 @@
     //    and 3-token split contractions ("i do nt know" -> "do nt" -> "don't").
     var visited = new Set();
     for (i = 0; i < words.length; i++) {
-      if (visited.has(i) || words[i].cls !== "misspelled") continue;
+      if (visited.has(i) || words[i].cls !== "misspelled" || !byStart.has(words[i].start)) continue;
       if (this.ignoredWords.has(spellingKey(words[i].value))) continue;
 
       // Expand contiguous single-space cluster of misspellings (up to 4 tokens).
@@ -404,6 +409,7 @@
         && words[cEnd + 1].start === words[cEnd].end + 1
         && text.charAt(words[cEnd].end) === " "
         && words[cEnd + 1].cls === "misspelled"
+        && byStart.has(words[cEnd + 1].start)
         && !this.ignoredWords.has(spellingKey(words[cEnd + 1].value))) {
         cEnd++;
       }
@@ -502,27 +508,35 @@
       // "thequick" -> "the quick") decoded jointly against 1-char-edit single words so
       // normal misspellings like "happines" -> "happiness" still win decisively.
       if (!singleIssue.regionFix && rawLower.length >= 6 && /^[a-z']+$/.test(rawLower)) {
-        var singleHyps = this.decodePhraseWindow(rawSpan, {
+        var zeroHyps = this.decodePhraseWindow(rawSpan, {
           dicts: dicts,
           leftContext: leftCtx,
           rightContext: rightCtx,
-          maxCharEdits: 1,
+          maxCharEdits: 0,
         });
-        if (singleHyps.length && singleHyps[0].words.length >= 2 && singleHyps[0].charEdits === 0) {
-          var sBest = singleHyps[0];
-          var sMargin = singleHyps.length > 1 ? (singleHyps[1].score - sBest.score) : 10.0;
-          var allCommon = sBest.words.every(function (w) {
-            return w === "a" || w === "i" || (w.length >= 2 && (!this.freqRank || this.rankOf(w) <= 20000));
-          }, this);
-          if (allCommon && sMargin >= 3.5) {
-            singleIssue.regionFix = {
-              start: spanStart,
-              end: spanEnd,
-              to: stylePhraseRewrite(rawSpan, sBest.text),
-              automatic: true,
-              viterbi: true,
-            };
-            continue;
+        if (zeroHyps.length && zeroHyps[0].words.length >= 2) {
+          var singleHyps = this.decodePhraseWindow(rawSpan, {
+            dicts: dicts,
+            leftContext: leftCtx,
+            rightContext: rightCtx,
+            maxCharEdits: 1,
+          });
+          if (singleHyps.length && singleHyps[0].words.length >= 2 && singleHyps[0].charEdits === 0) {
+            var sBest = singleHyps[0];
+            var sMargin = singleHyps.length > 1 ? (singleHyps[1].score - sBest.score) : 10.0;
+            var allCommon = sBest.words.every(function (w) {
+              return w === "a" || w === "i" || (w.length >= 2 && (!this.freqRank || this.rankOf(w) <= 20000));
+            }, this);
+            if (allCommon && sMargin >= 3.5) {
+              singleIssue.regionFix = {
+                start: spanStart,
+                end: spanEnd,
+                to: stylePhraseRewrite(rawSpan, sBest.text),
+                automatic: true,
+                viterbi: true,
+              };
+              continue;
+            }
           }
         }
       }

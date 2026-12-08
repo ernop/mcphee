@@ -12,6 +12,7 @@
     this.defaultRuleOverrides = options.rules || {};
     this.defaultCheckerOverrides = options.checkers || {};
     this.suggestionCache = new Map();
+    this.edit1Cache = new Map();
     this.customWords = new Set();
     this.loadCustomDict();
     this.cultureWords = new Set((options.cultureWords || []).map(spellingKey));
@@ -125,7 +126,10 @@
         changed = true;
       }
     }
-    if (changed) this.suggestionCache.clear();
+    if (changed) {
+      this.suggestionCache.clear();
+      this.edit1Cache.clear();
+    }
   };
 
   // Syncs customWords, ignoredWords, and notRareWords with the configured
@@ -319,6 +323,8 @@
   Checker.prototype.addCustomWord = function (word) {
     var key = spellingKey(String(word));
     this.customWords.add(key);
+    this.suggestionCache.clear();
+    this.edit1Cache.clear();
     this.saveCustomDict();
     this._queueSync("add", "remove", key);
   };
@@ -326,6 +332,8 @@
   Checker.prototype.removeCustomWord = function (word) {
     var key = spellingKey(String(word));
     this.customWords.delete(key);
+    this.suggestionCache.clear();
+    this.edit1Cache.clear();
     this.saveCustomDict();
     this._queueSync("remove", "add", key);
   };
@@ -341,7 +349,11 @@
       var lower = spellingKey(String(w));
       if (lower && !self.customWords.has(lower)) { self.customWords.add(lower); added++; }
     });
-    if (added) this.saveCustomDict();
+    if (added) {
+      this.suggestionCache.clear();
+      this.edit1Cache.clear();
+      this.saveCustomDict();
+    }
     return added;
   };
 
@@ -628,6 +640,59 @@
     return [];
   };
 
+  // Direct edit-distance-1 generation (transpositions, deletions,
+  // substitutions, and insertions) guarantees common words like "th" ->
+  // "the" or "teh" -> "the" are found quickly without typo-js's expensive
+  // edit-distance-2 search.
+  Checker.prototype._editDistance1Words = function (lower, dicts) {
+    if (!/^[a-z']+$/.test(lower) || lower.length > 12) return [];
+    var tag = this._dictTag(dicts);
+    var key = lower + "\u0000" + tag;
+    var cached = this.edit1Cache.get(key);
+    if (cached) return cached;
+
+    var seen = new Set();
+    var out = [];
+    var self = this;
+    function accept(cand) {
+      if (!cand || cand === lower || seen.has(cand)) return;
+      if (cand.length === 1 && cand !== "a" && cand !== "i") return;
+      if (self._dictHas(cand, dicts) || self.customWords.has(cand) || self.extraWords.has(cand)) {
+        seen.add(cand);
+        out.push(cand);
+      }
+    }
+
+    var alpha = "abcdefghijklmnopqrstuvwxyz'";
+    for (var t = 0; t < lower.length - 1; t++) {
+      if (lower[t] === lower[t + 1]) continue;
+      accept(lower.slice(0, t) + lower[t + 1] + lower[t] + lower.slice(t + 2));
+    }
+    for (var dIdx = 0; dIdx < lower.length; dIdx++) {
+      var deleted = lower.slice(0, dIdx) + lower.slice(dIdx + 1);
+      if (deleted.length >= 2) accept(deleted);
+    }
+    for (var rIdx = 0; rIdx < lower.length; rIdx++) {
+      var pre = lower.slice(0, rIdx);
+      var post = lower.slice(rIdx + 1);
+      for (var aIdx = 0; aIdx < alpha.length; aIdx++) {
+        var ch = alpha[aIdx];
+        if (ch === lower[rIdx]) continue;
+        accept(pre + ch + post);
+      }
+    }
+    for (var iIdx = 0; iIdx <= lower.length; iIdx++) {
+      var ipre = lower.slice(0, iIdx);
+      var ipost = lower.slice(iIdx);
+      for (var ia = 0; ia < alpha.length; ia++) {
+        accept(ipre + alpha[ia] + ipost);
+      }
+    }
+    if (this.edit1Cache.size >= 4000) this.edit1Cache.clear();
+    this.edit1Cache.set(key, out);
+    return out;
+  };
+
   Checker.prototype._suggest = function (word, limit, dicts) {
     if (word.length > MAX_SUGGEST_LENGTH) return [];
     var lower = spellingKey(word);
@@ -651,39 +716,7 @@
         pushCandidate(this.autofixMap[lower]);
       }
 
-      // Direct edit-distance-1 generation (transpositions, deletions,
-      // substitutions, and insertions) guarantees common words like "th" ->
-      // "the" or "teh" -> "the" are never dropped by typo-js's suggestion cap.
-      if (/^[a-z']+$/.test(lower) && lower.length <= 12) {
-        var alpha = "abcdefghijklmnopqrstuvwxyz'";
-        for (var t = 0; t < lower.length - 1; t++) {
-          if (lower[t] === lower[t + 1]) continue;
-          var swapped = lower.slice(0, t) + lower[t + 1] + lower[t] + lower.slice(t + 2);
-          if (this._dictHas(swapped, dicts)) pushCandidate(swapped);
-        }
-        for (var dIdx = 0; dIdx < lower.length; dIdx++) {
-          var deleted = lower.slice(0, dIdx) + lower.slice(dIdx + 1);
-          if (deleted.length >= 2 && this._dictHas(deleted, dicts)) pushCandidate(deleted);
-        }
-        for (var rIdx = 0; rIdx < lower.length; rIdx++) {
-          var pre = lower.slice(0, rIdx);
-          var post = lower.slice(rIdx + 1);
-          for (var aIdx = 0; aIdx < alpha.length; aIdx++) {
-            var ch = alpha[aIdx];
-            if (ch === lower[rIdx]) continue;
-            var rep = pre + ch + post;
-            if (this._dictHas(rep, dicts)) pushCandidate(rep);
-          }
-        }
-        for (var iIdx = 0; iIdx <= lower.length; iIdx++) {
-          var ipre = lower.slice(0, iIdx);
-          var ipost = lower.slice(iIdx);
-          for (var ia = 0; ia < alpha.length; ia++) {
-            var ins = ipre + alpha[ia] + ipost;
-            if (this._dictHas(ins, dicts)) pushCandidate(ins);
-          }
-        }
-      }
+      this._editDistance1Words(lower, dicts).forEach(pushCandidate);
 
       dicts.forEach(function (d) {
         (d.suggest(lower, 16) || []).forEach(pushCandidate);
@@ -861,13 +894,15 @@
   // splits ("beauti ful" -> "beautiful", "toget her" -> "together", "abou t" ->
   // "about") and shifted spaces ("i fi" -> "if I", "thec at" -> "the cat",
   // "th ecat" -> "the cat") without overriding known single-word typos.
-  Checker.prototype.attachRegionFixes = function (text, words, issues, dicts) {
+  Checker.prototype.attachRegionFixes = function (text, words, issues, dicts, typingSpan) {
     var byStart = new Map();
     for (var i = 0; i < issues.length; i++) {
       if (issues[i].kind === "word" && issues[i].classification === "misspelled") {
+        if (typingSpan && issues[i].start >= typingSpan.start && issues[i].end <= typingSpan.end) continue;
         byStart.set(issues[i].start, issues[i]);
       }
     }
+    if (!byStart.size) return;
     var self = this;
 
     function maybeAttach(issue, fix) {
@@ -887,8 +922,8 @@
       var rightKey = spellingKey(right.value);
       if (this.ignoredWords.has(leftKey) || this.ignoredWords.has(rightKey)) continue;
 
-      var leftMiss = left.cls === "misspelled";
-      var rightMiss = right.cls === "misspelled";
+      var leftMiss = left.cls === "misspelled" && byStart.has(left.start);
+      var rightMiss = right.cls === "misspelled" && byStart.has(right.start);
       if (!leftMiss && !rightMiss) continue;
 
       // Never let a shifted space override an established common typo (e.g. "to teh" -> "to the").
@@ -988,9 +1023,11 @@
       }
     }
 
-    if (rules.misspelled) {
-      this.attachRegionFixes(text, words, issues, dicts);
-      this.attachViterbiFixes(text, words, issues, dicts);
+    var includeFixes = !(opts && opts.includeFixes === false);
+    var typingSpan = (opts && typeof opts.caret === "number") ? wordAtCaret(text, opts.caret) : null;
+    if (rules.misspelled && includeFixes) {
+      this.attachRegionFixes(text, words, issues, dicts, typingSpan);
+      this.attachViterbiFixes(text, words, issues, dicts, typingSpan);
     }
     var phraseCovered = rules.echo
       ? this.addPhraseRepetitionIssues(text, words, excludedList, issues, params.echoWindowWords)
@@ -1119,7 +1156,7 @@
 
   // Re-analyzes at click time and replaces complete, still-active issue spans.
   Checker.prototype.applyWordReplacement = function (textarea, word, replacement, opts) {
-    var analyzeOpts = Object.assign({}, opts || {});
+    var analyzeOpts = Object.assign({}, opts || {}, { includeFixes: false });
     delete analyzeOpts.caret;
     var edits = this.analyze(textarea.value, analyzeOpts).filter(function (issue) {
       return (issue.kind === "word" || issue.kind === "culture") && issue.value === word;

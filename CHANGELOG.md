@@ -1,5 +1,26 @@
 # McPhee changelog
 
+## 3.14.1 — 2026-12-08
+
+Eliminate synchronous typing lag on mobile and long-word prompts while keeping
+identical highlight and Viterbi correction quality.
+
+- **Highlight-only analysis skips unused fix generation (`src/06-overlay.js`, `src/03-checker.js`, `src/07-panel.js`, `src/08-dock-guard.js`, `personalize-spelling-mcphee/`):**
+  Added `includeFixes: false` for `renderHtml()`, overlay redraws, submit
+  guards, and position-lookup click handlers so keystroke-time highlighting does
+  not run `attachRegionFixes()` or `attachViterbiFixes()`.
+- **Skip in-progress typing word in fix passes (`src/03-checker.js`, `src/03b-viterbi.js`):**
+  Passed the active `typingSpan` into `attachRegionFixes()` and
+  `attachViterbiFixes()` so half-typed words at the caret are never decoded.
+- **Fast edit-distance-1 candidate lookup for Viterbi (`src/03-checker.js`, `src/03b-viterbi.js`):**
+  Extracted bounded cached `_editDistance1Words()` and used it directly in
+  `decodePhraseWindow()` and `_contextualRank()` instead of invoking
+  `typo-js` edit-distance-2 `d.suggest()`, and short-circuited long single
+  tokens when no 0-char-edit multi-word split exists.
+- **Idle hidden panels (`src/07-panel.js`, `src/08-dock-guard.js`):**
+  Skipped background panel re-renders and timers while the panel container has
+  no layout box, and refreshed explicitly when opening the dock/drawer.
+
 ## 3.14.0 — 2026-11-28
 
 Client-side bigram Viterbi phrase decoder, toggleable word-origin overlay with
