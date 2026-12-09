@@ -771,7 +771,7 @@
     ];
 
     function render(renderMeta) {
-      if (detached) return;
+      if (detached || !isContainerVisible()) return;
       renderMeta = renderMeta || {};
       var allIssues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
         caret: typingCaret(textarea),
@@ -1129,6 +1129,8 @@
 
     function isContainerVisible() {
       if (!container.isConnected) return false;
+      var drawer = typeof container.closest === "function" ? container.closest(".mcphee-drawer") : null;
+      if (drawer && !drawer.classList.contains("mcphee-drawer-open")) return false;
       if (typeof container.getClientRects === "function") {
         return container.getClientRects().length > 0;
       }

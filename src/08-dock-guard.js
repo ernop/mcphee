@@ -105,7 +105,7 @@
     };
 
     applyMode();
-    api.controller = this.attach(textarea, opts);
+    api.controller = this.attach(textarea, Object.assign({}, opts, { deferInitialRefresh: true }));
     api.panel = this.attachPanel({
       textarea: textarea,
       container: panelContainer,
@@ -235,31 +235,41 @@
       idxOrigins = loads.length;
       loads.push(loadText(options.originsUrl));
     }
+    function yieldTask() {
+      return typeof setTimeout === "function"
+        ? new Promise(function (resolve) { setTimeout(resolve, 0); })
+        : Promise.resolve();
+    }
     return Promise.all(loads).then(function (parts) {
       var dict = new Typo("en_US", parts[0], parts[1]);
       var createOpts = Object.assign({}, options);
+      var chain = Promise.resolve();
       if (idx2026 >= 0) {
-        createOpts.dict2026 = new Typo("en_US_2026", parts[idx2026], parts[idx2026 + 1]);
+        chain = chain.then(yieldTask).then(function () {
+          createOpts.dict2026 = new Typo("en_US_2026", parts[idx2026], parts[idx2026 + 1]);
+        });
       }
-      var freqRank = null;
-      if (idxFreq >= 0 && parts[idxFreq]) {
-        freqRank = new Map();
-        var lines = parts[idxFreq].split(/\r?\n/);
-        for (var i = 0; i < lines.length; i++) {
-          var word = lines[i].trim();
-          if (word && !freqRank.has(word)) freqRank.set(word, i + 1);
+      return chain.then(yieldTask).then(function () {
+        var freqRank = null;
+        if (idxFreq >= 0 && parts[idxFreq]) {
+          freqRank = new Map();
+          var lines = parts[idxFreq].split(/\r?\n/);
+          for (var i = 0; i < lines.length; i++) {
+            var word = lines[i].trim();
+            if (word && !freqRank.has(word)) freqRank.set(word, i + 1);
+          }
         }
-      }
-      if (idxBigrams >= 0 && parts[idxBigrams]) {
-        createOpts.bigrams = parseBigrams(parts[idxBigrams]);
-      }
-      if (idxOrigins >= 0 && parts[idxOrigins]) {
-        createOpts.origins = parseOrigins(parts[idxOrigins]);
-      }
-      var checker = new Checker(dict, createOpts, freqRank);
-      if (checker.remote && options.autoSync !== false) {
-        checker.syncRemote();
-      }
-      return checker;
+        if (idxBigrams >= 0 && parts[idxBigrams]) {
+          createOpts.bigrams = parseBigrams(parts[idxBigrams]);
+        }
+        if (idxOrigins >= 0 && parts[idxOrigins]) {
+          createOpts.origins = parseOrigins(parts[idxOrigins]);
+        }
+        var checker = new Checker(dict, createOpts, freqRank);
+        if (checker.remote && options.autoSync !== false) {
+          checker.syncRemote();
+        }
+        return checker;
+      });
     });
   }

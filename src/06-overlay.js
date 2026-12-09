@@ -64,16 +64,26 @@
       if (wasTransparent) textarea.classList.add("mcphee-textarea");
     }
 
+    function rulesSignature(o) {
+      return JSON.stringify({
+        p: o.profile || null,
+        r: o.rules || null,
+        c: o.checkers || null,
+        g: o.originGroups || null,
+      });
+    }
+
     textarea.parentNode.insertBefore(host, textarea);
     host.appendChild(backdrop);
     host.appendChild(textarea);
     mirrorStyles();
     textarea.classList.add("mcphee-textarea");
-    textarea.spellcheck = false;
 
     var lastRendered = null;
     var lastCaretWord = null;
-    var enabled = true;
+    var enabled = (opts && opts.enabled !== undefined) ? !!opts.enabled : true;
+    var lastRulesSig = rulesSignature(renderOpts);
+    textarea.spellcheck = !enabled;
 
     function caretWordKey() {
       var span = wordAtCaret(textarea.value, typingCaret(textarea));
@@ -239,7 +249,8 @@
       });
     });
 
-    refresh();
+    applyVisibility();
+    if (enabled && !(opts && opts.deferInitialRefresh)) refresh();
 
     function scrollToOffset(offset) {
       if (enabled) {
@@ -309,10 +320,15 @@
         if (o.rules !== undefined) renderOpts.rules = o.rules;
         if (o.checkers !== undefined) renderOpts.checkers = o.checkers;
         if (o.originGroups !== undefined) renderOpts.originGroups = o.originGroups;
-        refresh(true);
+        var nextSig = rulesSignature(renderOpts);
+        var changed = nextSig !== lastRulesSig;
+        lastRulesSig = nextSig;
+        if (enabled && (lastRendered === null || changed)) refresh(true);
       },
       setEnabled: function (on) {
-        enabled = !!on;
+        var next = !!on;
+        if (next === enabled && (!enabled || lastRendered !== null)) return;
+        enabled = next;
         applyVisibility();
         textarea.spellcheck = !enabled;
         if (enabled) refresh(true);

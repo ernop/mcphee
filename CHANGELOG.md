@@ -1,5 +1,12 @@
 # McPhee changelog
 
+## 3.14.2 — 2026-12-09
+
+Eliminate page-load main-thread stalls when rendering suggestion lists and initializing panels.
+
+- **Length-bucketed bitmask edit-distance-2 lookup (`src/03-checker.js`):** Replaced brute-force `typo-js` `suggest()` sweeps with a lazily built lowercase bitmask and banded optimal-string-alignment index over `dictionaryTable` plus Hunspell `REP` checks. Panel rendering no longer blocks on 100+ ms per-word suggestion searches, while mock dictionaries with only `check()` and `suggest()` continue to work unchanged.
+- **Closed drawer and disabled overlay startup savings (`src/06-overlay.js`, `src/07-panel.js`, `src/08-dock-guard.js`):** Treated an unopened `.mcphee-drawer` container as hidden so panel rendering stays idle until the drawer opens, respected initial `enabled: false` on `attach()`, deduplicated redundant `attach()` and `setRules()` startup redraws, skipped no-op remote sync redraws when `changed` is `false`, and yielded between dictionary parses inside `McPhee.create()`.
+
 ## 3.14.1 — 2026-12-08
 
 Eliminate synchronous typing lag on mobile and long-word prompts while keeping

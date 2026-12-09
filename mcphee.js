@@ -9,7 +9,7 @@ var McPhee = (function () {
   "use strict";
   // ===== 01-constants.js =====
 
-  var VERSION = "3.14.1";
+  var VERSION = "3.14.2";
 
   // Keep accented words, contractions, and identifiers intact while preserving
   // UTF-16 offsets for textarea selections.
@@ -593,6 +593,7 @@ var McPhee = (function () {
     this.defaultCheckerOverrides = options.checkers || {};
     this.suggestionCache = new Map();
     this.edit1Cache = new Map();
+    this._dictBuckets = new WeakMap();
     this.customWords = new Set();
     this.loadCustomDict();
     this.cultureWords = new Set((options.cultureWords || []).map(spellingKey));
@@ -710,6 +711,7 @@ var McPhee = (function () {
       this.suggestionCache.clear();
       this.edit1Cache.clear();
     }
+    return changed;
   };
 
   // Syncs customWords, ignoredWords, and notRareWords with the configured
@@ -752,21 +754,32 @@ var McPhee = (function () {
           notRareAdd: [], notRareRemove: [],
         });
       }
+      var changed = false;
       // On initial GET, preserve any local-only words by queueing them upward
       // instead of letting an empty/older server wipe local entries.
       if (localSeed && data && typeof data === "object") {
-        var serverWords = new Set((data.words || []).map(spellingKey));
-        var serverIgnored = new Set((data.ignored || []).map(spellingKey));
-        var serverNotRare = new Set((data.notRare || []).map(function (w) { return pluralKey(normWord(w)); }));
+        var prevWordsSize = self.customWords.size;
+        var prevIgnoredSize = self.ignoredWords.size;
+        var prevNotRareSize = self.notRareWords.size;
+        var serverWords = new Set((data.words || []).map(spellingKey).filter(Boolean));
+        var serverIgnored = new Set((data.ignored || []).map(spellingKey).filter(Boolean));
+        var serverNotRare = new Set((data.notRare || []).map(function (w) { return pluralKey(normWord(w)); }).filter(Boolean));
         var missingWords = Array.from(self.customWords).filter(function (w) { return !serverWords.has(w); });
         var missingIgnored = Array.from(self.ignoredWords).filter(function (w) { return !serverIgnored.has(w); });
         var missingNotRare = Array.from(self.notRareWords).filter(function (w) { return !serverNotRare.has(w); });
-        (data.words || []).forEach(function (w) { self.customWords.add(spellingKey(w)); });
-        (data.ignored || []).forEach(function (w) { self.ignoredWords.add(spellingKey(w)); });
-        (data.notRare || []).forEach(function (w) { self.notRareWords.add(pluralKey(normWord(w))); });
-        self.saveCustomDict();
-        self.saveIgnoredWords();
-        self.saveNotRareWords();
+        serverWords.forEach(function (w) { self.customWords.add(w); });
+        serverIgnored.forEach(function (w) { self.ignoredWords.add(w); });
+        serverNotRare.forEach(function (w) { self.notRareWords.add(w); });
+        changed = self.customWords.size !== prevWordsSize
+          || self.ignoredWords.size !== prevIgnoredSize
+          || self.notRareWords.size !== prevNotRareSize;
+        if (changed) {
+          self.saveCustomDict();
+          self.saveIgnoredWords();
+          self.saveNotRareWords();
+          self.suggestionCache.clear();
+          self.edit1Cache.clear();
+        }
         if (missingWords.length || missingIgnored.length || missingNotRare.length) {
           writeStorageJson(self.syncQueueKey, {
             add: missingWords, remove: [],
@@ -777,12 +790,12 @@ var McPhee = (function () {
           return self.syncRemote();
         }
       } else {
-        self._applyRemoteState(data);
+        changed = self._applyRemoteState(data);
       }
       if (self.remote && typeof self.remote.onSync === "function") {
-        self.remote.onSync(data);
+        self.remote.onSync(Object.assign({ changed: changed }, data));
       }
-      return Object.assign({ ok: true }, data);
+      return Object.assign({ ok: true, changed: changed }, data);
     }).catch(function (err) {
       console.warn("McPhee: dictionary sync failed:", err);
       return { ok: false, error: err };
@@ -1273,6 +1286,159 @@ var McPhee = (function () {
     return out;
   };
 
+  var MAX_INDEX_LENGTH = MAX_SUGGEST_LENGTH + 2;
+  var _osaPrev2 = new Int32Array(MAX_INDEX_LENGTH + 1);
+  var _osaPrev1 = new Int32Array(MAX_INDEX_LENGTH + 1);
+  var _osaCurr = new Int32Array(MAX_INDEX_LENGTH + 1);
+
+  function _wordBitmask(word) {
+    var mask = 0;
+    for (var i = 0; i < word.length; i++) {
+      var c = word.charCodeAt(i);
+      if (c >= 97 && c <= 122) mask |= (1 << (c - 97));
+      else if (c === 39) mask |= (1 << 26);
+    }
+    return mask >>> 0;
+  }
+
+  function _popcount26(x) {
+    x = x - ((x >>> 1) & 0x55555555);
+    x = (x & 0x33333333) + ((x >>> 2) & 0x33333333);
+    return (((x + (x >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24;
+  }
+
+  function _osaDistLe2(a, b) {
+    var la = a.length;
+    var lb = b.length;
+    if (la - lb > 2 || lb - la > 2) return false;
+    for (var j = 0; j <= lb; j++) _osaPrev1[j] = j;
+    for (var i = 1; i <= la; i++) {
+      _osaCurr[0] = i;
+      var ai = a.charCodeAt(i - 1);
+      var aPrev = i > 1 ? a.charCodeAt(i - 2) : -1;
+      var rowMin = i;
+      var jLo = i > 3 ? i - 3 : 1;
+      var jHi = i + 3 < lb ? i + 3 : lb;
+      if (jLo > 1) _osaCurr[jLo - 1] = 3;
+      for (j = jLo; j <= jHi; j++) {
+        var bj = b.charCodeAt(j - 1);
+        var v = _osaPrev1[j] + 1;
+        var ins = _osaCurr[j - 1] + 1;
+        if (ins < v) v = ins;
+        var sub = _osaPrev1[j - 1] + (ai === bj ? 0 : 1);
+        if (sub < v) v = sub;
+        if (i > 1 && j > 1 && ai === b.charCodeAt(j - 2) && aPrev === bj) {
+          var tr = _osaPrev2[j - 2] + 1;
+          if (tr < v) v = tr;
+        }
+        _osaCurr[j] = v;
+        if (v < rowMin) rowMin = v;
+      }
+      if (jHi < lb) _osaCurr[jHi + 1] = 3;
+      if (rowMin > 2) return false;
+      for (j = 0; j <= lb; j++) {
+        _osaPrev2[j] = _osaPrev1[j];
+        _osaPrev1[j] = _osaCurr[j];
+      }
+    }
+    return _osaPrev1[lb] <= 2;
+  }
+
+  function _buildDictIndex(dict) {
+    var table = dict.dictionaryTable;
+    var flags = dict.flags || {};
+    var onlyCompFlag = flags.ONLYINCOMPOUND;
+    var noSuggestFlag = flags.NOSUGGEST;
+    var wordBuckets = [];
+    var lowerBuckets = [];
+    var maskBuckets = [];
+    for (var b = 0; b <= MAX_INDEX_LENGTH; b++) {
+      wordBuckets.push([]);
+      lowerBuckets.push([]);
+      maskBuckets.push([]);
+    }
+    var seen = new Set();
+    var hasOwn = Object.prototype.hasOwnProperty;
+
+    for (var raw in table) {
+      if (!hasOwn.call(table, raw)) continue;
+      var len = raw.length;
+      if (len < 2 || len > MAX_INDEX_LENGTH) continue;
+      var rules = table[raw];
+      if (rules && rules.length) {
+        if (noSuggestFlag && dict.hasFlag(raw, "NOSUGGEST")) continue;
+        if (onlyCompFlag && !dict.checkExact(raw)) continue;
+      }
+      var low = raw.toLowerCase();
+      if (seen.has(low)) continue;
+      var mask = 0;
+      var valid = true;
+      for (var k = 0; k < len; k++) {
+        var c = low.charCodeAt(k);
+        if (c >= 97 && c <= 122) mask |= (1 << (c - 97));
+        else if (c === 39) mask |= (1 << 26);
+        else { valid = false; break; }
+      }
+      if (!valid) continue;
+      var canonical = raw;
+      if (raw !== low && hasOwn.call(table, low) && dict.checkExact(low)
+        && !(noSuggestFlag && dict.hasFlag(low, "NOSUGGEST"))) {
+        canonical = low;
+      }
+      seen.add(low);
+      wordBuckets[len].push(canonical);
+      lowerBuckets[len].push(low);
+      maskBuckets[len].push(mask >>> 0);
+    }
+
+    var buckets = new Array(MAX_INDEX_LENGTH + 1);
+    for (b = 0; b <= MAX_INDEX_LENGTH; b++) {
+      buckets[b] = {
+        words: wordBuckets[b],
+        lowers: lowerBuckets[b],
+        masks: Uint32Array.from(maskBuckets[b]),
+      };
+    }
+    return buckets;
+  }
+
+  Checker.prototype._dictEditDistance2Words = function (dict, lower) {
+    var out = [];
+    var repTable = dict.replacementTable;
+    if (repTable && repTable.length) {
+      for (var r = 0; r < repTable.length; r++) {
+        var repRule = repTable[r];
+        if (lower.indexOf(repRule[0]) !== -1) {
+          var replaced = lower.replace(repRule[0], repRule[1]);
+          if (dict.check(replaced)) out.push(replaced);
+        }
+      }
+    }
+    if (lower.length < 2 || lower.length > MAX_SUGGEST_LENGTH || !/^[a-z']+$/.test(lower)) {
+      return out;
+    }
+    var buckets = this._dictBuckets.get(dict);
+    if (!buckets) {
+      buckets = _buildDictIndex(dict);
+      this._dictBuckets.set(dict, buckets);
+    }
+    var wm = _wordBitmask(lower);
+    var lo = lower.length > 4 ? lower.length - 2 : 2;
+    var hi = lower.length + 2 < MAX_INDEX_LENGTH ? lower.length + 2 : MAX_INDEX_LENGTH;
+    for (var len = lo; len <= hi; len++) {
+      var bucket = buckets[len];
+      var words = bucket.words;
+      var lowers = bucket.lowers;
+      var masks = bucket.masks;
+      for (var i = 0, n = words.length; i < n; i++) {
+        var m = masks[i];
+        if (_popcount26(wm & ~m) > 2 || _popcount26(m & ~wm) > 2) continue;
+        if (_osaDistLe2(lower, lowers[i])) out.push(words[i]);
+      }
+    }
+    return out;
+  };
+
   Checker.prototype._suggest = function (word, limit, dicts) {
     if (word.length > MAX_SUGGEST_LENGTH) return [];
     var lower = spellingKey(word);
@@ -1299,7 +1465,11 @@ var McPhee = (function () {
       this._editDistance1Words(lower, dicts).forEach(pushCandidate);
 
       dicts.forEach(function (d) {
-        (d.suggest(lower, 16) || []).forEach(pushCandidate);
+        if (d && d.dictionaryTable) {
+          self._dictEditDistance2Words(d, lower).forEach(pushCandidate);
+        } else if (d && typeof d.suggest === "function") {
+          (d.suggest(lower, 16) || []).forEach(pushCandidate);
+        }
       });
 
       // Missing-space splits compete alongside single-word candidates.
@@ -2919,16 +3089,26 @@ var McPhee = (function () {
       if (wasTransparent) textarea.classList.add("mcphee-textarea");
     }
 
+    function rulesSignature(o) {
+      return JSON.stringify({
+        p: o.profile || null,
+        r: o.rules || null,
+        c: o.checkers || null,
+        g: o.originGroups || null,
+      });
+    }
+
     textarea.parentNode.insertBefore(host, textarea);
     host.appendChild(backdrop);
     host.appendChild(textarea);
     mirrorStyles();
     textarea.classList.add("mcphee-textarea");
-    textarea.spellcheck = false;
 
     var lastRendered = null;
     var lastCaretWord = null;
-    var enabled = true;
+    var enabled = (opts && opts.enabled !== undefined) ? !!opts.enabled : true;
+    var lastRulesSig = rulesSignature(renderOpts);
+    textarea.spellcheck = !enabled;
 
     function caretWordKey() {
       var span = wordAtCaret(textarea.value, typingCaret(textarea));
@@ -3094,7 +3274,8 @@ var McPhee = (function () {
       });
     });
 
-    refresh();
+    applyVisibility();
+    if (enabled && !(opts && opts.deferInitialRefresh)) refresh();
 
     function scrollToOffset(offset) {
       if (enabled) {
@@ -3164,10 +3345,15 @@ var McPhee = (function () {
         if (o.rules !== undefined) renderOpts.rules = o.rules;
         if (o.checkers !== undefined) renderOpts.checkers = o.checkers;
         if (o.originGroups !== undefined) renderOpts.originGroups = o.originGroups;
-        refresh(true);
+        var nextSig = rulesSignature(renderOpts);
+        var changed = nextSig !== lastRulesSig;
+        lastRulesSig = nextSig;
+        if (enabled && (lastRendered === null || changed)) refresh(true);
       },
       setEnabled: function (on) {
-        enabled = !!on;
+        var next = !!on;
+        if (next === enabled && (!enabled || lastRendered !== null)) return;
+        enabled = next;
         applyVisibility();
         textarea.spellcheck = !enabled;
         if (enabled) refresh(true);
@@ -3962,7 +4148,7 @@ var McPhee = (function () {
     ];
 
     function render(renderMeta) {
-      if (detached) return;
+      if (detached || !isContainerVisible()) return;
       renderMeta = renderMeta || {};
       var allIssues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
         caret: typingCaret(textarea),
@@ -4320,6 +4506,8 @@ var McPhee = (function () {
 
     function isContainerVisible() {
       if (!container.isConnected) return false;
+      var drawer = typeof container.closest === "function" ? container.closest(".mcphee-drawer") : null;
+      if (drawer && !drawer.classList.contains("mcphee-drawer-open")) return false;
       if (typeof container.getClientRects === "function") {
         return container.getClientRects().length > 0;
       }
@@ -4501,7 +4689,7 @@ var McPhee = (function () {
     };
 
     applyMode();
-    api.controller = this.attach(textarea, opts);
+    api.controller = this.attach(textarea, Object.assign({}, opts, { deferInitialRefresh: true }));
     api.panel = this.attachPanel({
       textarea: textarea,
       container: panelContainer,
@@ -4631,32 +4819,42 @@ var McPhee = (function () {
       idxOrigins = loads.length;
       loads.push(loadText(options.originsUrl));
     }
+    function yieldTask() {
+      return typeof setTimeout === "function"
+        ? new Promise(function (resolve) { setTimeout(resolve, 0); })
+        : Promise.resolve();
+    }
     return Promise.all(loads).then(function (parts) {
       var dict = new Typo("en_US", parts[0], parts[1]);
       var createOpts = Object.assign({}, options);
+      var chain = Promise.resolve();
       if (idx2026 >= 0) {
-        createOpts.dict2026 = new Typo("en_US_2026", parts[idx2026], parts[idx2026 + 1]);
+        chain = chain.then(yieldTask).then(function () {
+          createOpts.dict2026 = new Typo("en_US_2026", parts[idx2026], parts[idx2026 + 1]);
+        });
       }
-      var freqRank = null;
-      if (idxFreq >= 0 && parts[idxFreq]) {
-        freqRank = new Map();
-        var lines = parts[idxFreq].split(/\r?\n/);
-        for (var i = 0; i < lines.length; i++) {
-          var word = lines[i].trim();
-          if (word && !freqRank.has(word)) freqRank.set(word, i + 1);
+      return chain.then(yieldTask).then(function () {
+        var freqRank = null;
+        if (idxFreq >= 0 && parts[idxFreq]) {
+          freqRank = new Map();
+          var lines = parts[idxFreq].split(/\r?\n/);
+          for (var i = 0; i < lines.length; i++) {
+            var word = lines[i].trim();
+            if (word && !freqRank.has(word)) freqRank.set(word, i + 1);
+          }
         }
-      }
-      if (idxBigrams >= 0 && parts[idxBigrams]) {
-        createOpts.bigrams = parseBigrams(parts[idxBigrams]);
-      }
-      if (idxOrigins >= 0 && parts[idxOrigins]) {
-        createOpts.origins = parseOrigins(parts[idxOrigins]);
-      }
-      var checker = new Checker(dict, createOpts, freqRank);
-      if (checker.remote && options.autoSync !== false) {
-        checker.syncRemote();
-      }
-      return checker;
+        if (idxBigrams >= 0 && parts[idxBigrams]) {
+          createOpts.bigrams = parseBigrams(parts[idxBigrams]);
+        }
+        if (idxOrigins >= 0 && parts[idxOrigins]) {
+          createOpts.origins = parseOrigins(parts[idxOrigins]);
+        }
+        var checker = new Checker(dict, createOpts, freqRank);
+        if (checker.remote && options.autoSync !== false) {
+          checker.syncRemote();
+        }
+        return checker;
+      });
     });
   }
 

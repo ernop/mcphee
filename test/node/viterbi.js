@@ -83,6 +83,16 @@ async function main() {
       "analyze({ caret }) keeps Viterbi fixes for completed earlier words");
     H.ok(!partialAtCaret.some((it) => it.value === "illuminatin"),
       "analyze({ caret }) suppresses the in-progress word at the caret");
+
+    // Panel suggestion lookup uses the fast bitmask edit-distance-2 index and never calls Hunspell d.suggest().
+    H.ok(sw.suggest("coronagraph", 5).includes("chronograph"),
+      "indexed suggest finds edit-distance-2 match for coronagraph");
+    H.ok(sw.suggest("notifieded", 5).includes("notified"),
+      "indexed suggest finds edit-distance-2 match for notifieded");
+    H.ok(sw.suggest("posssible", 5).includes("possible"),
+      "indexed suggest finds edit-distance-1/2 match for posssible");
+    sw.suggest("fone", 5);
+    H.eq(suggestCalls, 0, "Checker.suggest on real Typo dictionaries never calls Hunspell d.suggest()");
   } finally {
     sw.dict.suggest = origSuggest;
     sw.dicts.y2026.suggest = orig2026Suggest;

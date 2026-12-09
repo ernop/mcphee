@@ -256,10 +256,15 @@ async function main() {
   synced.addCustomWord("localword");
   const r1 = await synced.syncRemote();
   H.ok(r1.ok, "initial remote sync succeeds");
+  H.eq(r1.changed, true, "initial remote sync reports changed=true when pulling server additions");
   H.ok(synced.listCustomWords().includes("anaphora") && synced.listCustomWords().includes("localword"),
     "remote sync unions server and local custom words");
   H.ok(synced.listIgnoredWords().includes("helbro"), "remote sync pulls ignored words");
   H.ok(synced.listNotRareWords().includes("deliberate"), "remote sync pulls not-rare words");
+
+  const r1Repeat = await synced.syncRemote();
+  H.ok(r1Repeat.ok && r1Repeat.changed === false,
+    "repeat remote sync reports changed=false when local state already matches server");
 
   online = false;
   synced.addCustomWord("offlineword");
