@@ -30,7 +30,7 @@ for DEST in "$@"; do
       fi
     done
     if [ "$FAILED" -eq 0 ]; then
-      echo "ok    $DEST matches mcphee $(node -e "console.log(require('$ROOT/package.json').version)")"
+      echo "ok    $DEST matches mcphee $(node -e "console.log(require(process.argv[1]).version)" "$ROOT/package.json")"
     fi
   else
     mkdir -p "$DEST/vendor/typo" "$DEST/vendor/wordfreq" "$DEST/vendor/etymology"
