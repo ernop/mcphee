@@ -1,5 +1,12 @@
 # McPhee changelog
 
+## 3.14.3 — 2026-12-10
+
+Fix missing contraction auto-fixes and apostrophe frequency ranking so everyday apostrophe-dropped forms such as `im`, `Im`, `ive`, `thats`, `youre`, and `havent` classify cleanly and rank ahead of generic short words.
+
+- **Contraction typo map and frequency priors (`src/01-constants.js`):** Expanded `COMMON_TYPOS` with unambiguous apostrophe-dropped contractions (`im` → `I'm`, `ive` → `I've`, `thats` → `that's`, `youre` → `you're`, `theyre`, `theres`, `whats`, `whos`, `heres`, `hes`, `shes`, `havent`, `hasnt`, `hadnt`, `arent`, `werent`, `weve`, `youve`, `theyve`, `youll`, `theyll`, `youd`, `theyd`, `itll`, `thatll`, and `-ve` / `-n't` / `o'clock` / `ma'am` forms) while keeping real dictionary words (`cant`, `wont`, `its`, `ill`, `id`, `were`, `well`, `lets`, `wheres`) ambiguous. Added `CONTRACTION_FREQ_RANK` so apostrophe tokens receive realistic English frequency priors instead of web-typo stripped ranks.
+- **Capitalized `I'` contraction recovery and style casing (`src/01-constants.js`, `src/03-checker.js`, `src/03b-viterbi.js`):** Added `pronounIForm()` and extended `polishPronounI()` so `_tokenOk()`, `_editDistance1Words()`, `_suggest()`, `_pickCorrection()`, `_contextualRank()`, and Viterbi chunk decoding recognize and preserve `"I'm"`, `"I've"`, `"I'll"`, and `"I'd"` even though `en_US.dic` stores them only with capital `I`, and lowered missing-apostrophe channel cost in `channelCost()` to `2.6` bits.
+
 ## 3.14.2 — 2026-12-09
 
 Eliminate page-load main-thread stalls when rendering suggestion lists and initializing panels.

@@ -67,7 +67,7 @@
     if (Math.abs(la - lb) > 2) return 14.0;
 
     // Missing or extra apostrophe in contractions ("dont" -> "don't", "im" -> "i'm").
-    if (a.replace(/'/g, "") === b.replace(/'/g, "")) return 3.5;
+    if (a.replace(/'/g, "") === b.replace(/'/g, "")) return 2.6;
 
     var d = editDistance(a, b);
     if (d === 1) {
@@ -93,7 +93,7 @@
       var prevCh = p > 0 ? longer.charAt(p - 1) : "";
       var nextCh = p + 1 < longer.length ? longer.charAt(p + 1) : "";
       if (extraCh === prevCh || extraCh === nextCh) return 4.2;
-      if (extraCh === "'") return 3.5;
+      if (extraCh === "'") return 2.6;
       if ((prevCh && qwertyDist(extraCh, prevCh) <= 1.25)
         || (nextCh && qwertyDist(extraCh, nextCh) <= 1.25)) {
         return 4.8;
@@ -116,13 +116,20 @@
   // Unigram surprisal in bits (higher = rarer).
   Checker.prototype._unigramBits = function (lower) {
     if (lower === "a" || lower === "i") return 5.4;
+    var r = null;
     if (this.freqRank) {
-      var r = this.freqRank.get(lower);
+      r = this.freqRank.get(lower);
+      if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
+        var cr = CONTRACTION_FREQ_RANK[lower];
+        if (typeof r !== "number" || cr < r) r = cr;
+      }
       if (r === undefined && lower.indexOf("'") !== -1) {
         r = this.freqRank.get(lower.replace(/'/g, ""));
       }
-      if (typeof r === "number" && r > 0) return Math.log2(r + 12) + 2.4;
+    } else if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
+      r = CONTRACTION_FREQ_RANK[lower];
     }
+    if (typeof r === "number" && r > 0) return Math.log2(r + 12) + 2.4;
     if (STOPWORDS.has(lower)) return 9.5;
     return 19.5;
   };
@@ -160,14 +167,15 @@
     var cands = [];
     var anyBigramHit = false;
     for (var i = 0; i < raw.length; i++) {
-      var norm = raw[i];
+      var cand = raw[i];
+      var norm = spellingKey(cand);
       if (!this._tokenOk(norm, dicts)) continue;
       var hitL = prevLower ? this._hasBigram(prevLower, norm) : false;
       var hitR = nextLower ? this._hasBigram(norm, nextLower) : false;
       if (hitL || hitR) anyBigramHit = true;
       var ch = channelCost(lower, norm);
       var lm = this.lmCost(prevLower, norm) + (nextLower ? this.lmCost(norm, nextLower) : 0);
-      cands.push({ text: correctionStyle(word, norm), norm: norm, dist: 1, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
+      cands.push({ text: polishPronounI(correctionStyle(word, cand)), norm: norm, dist: 1, score: ch + lm, hitL: hitL, hitR: hitR, hit: hitL || hitR });
     }
     if (!anyBigramHit || cands.length < 2) return null;
     cands.sort(function (a, b) { return a.score - b.score || a.norm.localeCompare(b.norm); });
@@ -240,14 +248,14 @@
       if (Object.prototype.hasOwnProperty.call(self.autofixMap, chunk)) {
         var mapped = spellingKey(self.autofixMap[chunk]);
         if (mapped && mapped.indexOf(" ") === -1 && self._tokenOk(mapped, dicts)) {
-          add(mapped, 3.6, 1);
+          add(mapped, Math.min(3.6, channelCost(chunk, mapped)), 1);
         }
       }
       // Contraction apostrophe recovery ("dont" -> "don't", "cant" -> "can't", "im" -> "i'm").
       if (chunk.length >= 2 && chunk.length <= 10 && chunk.indexOf("'") === -1) {
         for (var ap = 1; ap < chunk.length; ap++) {
           var withAp = chunk.slice(0, ap) + "'" + chunk.slice(ap);
-          if (self._tokenOk(withAp, dicts)) add(withAp, 3.5, 1);
+          if (self._tokenOk(withAp, dicts)) add(withAp, 2.6, 1);
         }
       }
       if (allowCharEdit && chunk.length >= 2 && chunk.length <= 12 && !self._tokenOk(chunk, dicts)) {
@@ -255,7 +263,7 @@
         if (ed1.length) {
           var ranked = [];
           for (var si = 0; si < ed1.length; si++) {
-            var s = ed1[si];
+            var s = spellingKey(ed1[si]);
             if (!self._tokenOk(s, dicts)) continue;
             var ec = channelCost(chunk, s);
             ranked.push({ word: s, editCost: ec, rank: ec + self._unigramBits(s) });

@@ -1,4 +1,4 @@
-  var VERSION = "3.14.2";
+  var VERSION = "3.14.3";
 
   // Keep accented words, contractions, and identifiers intact while preserving
   // UTF-16 offsets for textarea selections.
@@ -116,14 +116,40 @@
   var STOPWORDS = new Set(("a about above after again against all also although always am an and any are around as at be because been before being below between both but by came can cannot come could day did do does doing down during each even every few first for from get give go good got had has have having he her here hers herself him himself his how however i if in into is it its itself just know like little long made make many may me might more most much must my myself never new no nor not now of off on once one only onto or other our ours ourselves out over own said same see she should since so some still such take than that the their theirs them themselves then there these they this those through time to too two under until up upon us used very was way we well went were what when where which while who whom why will with without would year you your yours yourself yourselves"
     + " ain't aren't can't couldn't didn't doesn't don't hadn't hasn't haven't he'd he'll i'd i'll i'm i've isn't it'll mightn't mustn't needn't shan't she'd she'll shouldn't that'll there'd there'll they'd they'll they're they've wasn't we'd we'll we're we've weren't won't wouldn't you'd you'll you're you've could've might've must've should've would've y'all o'clock").split(" "));
 
+  // Ranked contraction frequencies supplement en-30k.txt (which omits apostrophe tokens).
+  var CONTRACTION_FREQ_RANK = {
+    "i'm": 40, "don't": 45, "it's": 50, "that's": 70, "can't": 85,
+    "i've": 95, "you're": 100, "didn't": 110, "won't": 130, "i'll": 135,
+    "isn't": 140, "doesn't": 145, "i'd": 150, "there's": 155, "we're": 165,
+    "they're": 170, "he's": 175, "what's": 180, "she's": 185, "wasn't": 195,
+    "couldn't": 200, "wouldn't": 205, "let's": 210, "haven't": 220, "aren't": 230,
+    "shouldn't": 240, "we've": 250, "you've": 255, "you'll": 260, "we'll": 265,
+    "they've": 270, "who's": 275, "hasn't": 280, "hadn't": 290, "weren't": 300,
+    "here's": 310, "where's": 320, "you'd": 330, "they'll": 340, "they'd": 350,
+    "he'll": 360, "she'll": 370, "he'd": 380, "she'd": 390, "we'd": 400,
+    "it'll": 420, "that'll": 450, "ain't": 500, "y'all": 550, "could've": 550,
+    "would've": 550, "should've": 550, "might've": 650, "must've": 650,
+    "o'clock": 700, "ma'am": 800,
+  };
+
   // Classic finger-slips whose right answer typo-js ranks poorly or misses.
   var COMMON_TYPOS = {
     teh: "the", hte: "the", taht: "that", thsi: "this", tihs: "this",
     adn: "and", jsut: "just", waht: "what", wiht: "with", thier: "their",
     woudl: "would", coudl: "could", beleive: "believe", untill: "until",
     wierd: "weird", becuase: "because", tommorow: "tomorrow", tommorrow: "tomorrow",
-    dont: "don't", doesnt: "doesn't", isnt: "isn't", didnt: "didn't",
-    wasnt: "wasn't", couldnt: "couldn't", wouldnt: "wouldn't", shouldnt: "shouldn't",
+    im: "I'm", ive: "I've", thats: "that's", youre: "you're", theyre: "they're",
+    theres: "there's", whats: "what's", whos: "who's", heres: "here's",
+    hes: "he's", shes: "she's", dont: "don't", doesnt: "doesn't", isnt: "isn't",
+    didnt: "didn't", wasnt: "wasn't", couldnt: "couldn't", wouldnt: "wouldn't",
+    shouldnt: "shouldn't", havent: "haven't", hasnt: "hasn't", hadnt: "hadn't",
+    arent: "aren't", werent: "weren't", weve: "we've", youve: "you've",
+    theyve: "they've", youll: "you'll", theyll: "they'll", youd: "you'd",
+    theyd: "they'd", itll: "it'll", thatll: "that'll", couldve: "could've",
+    wouldve: "would've", shouldve: "should've", mightve: "might've", mustve: "must've",
+    aint: "ain't", yall: "y'all", whod: "who'd", wholl: "who'll", thatd: "that'd",
+    therell: "there'll", whove: "who've", mustnt: "mustn't", neednt: "needn't",
+    mightnt: "mightn't", oclock: "o'clock", maam: "ma'am",
     recieve: "receive", recieved: "received", recieving: "receiving",
     speling: "spelling", writting: "writing", canot: "cannot",
     definately: "definitely", goverment: "government", mispelled: "misspelled",
@@ -259,8 +285,14 @@
     return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   }
 
+  function pronounIForm(lower) {
+    return /^i'(?:m|ve|ll|d)$/.test(lower) ? "I" + lower.slice(1) : null;
+  }
+
   function polishPronounI(phrase) {
-    return phrase.replace(/(^|\s)i(?=\s|$)/g, function (_, p) { return p + "I"; });
+    return phrase.replace(/(^|\s)i(?=(?:['\u2019](?:m|ve|ll|d))?(?:\s|$))/g, function (_, p) {
+      return p + "I";
+    });
   }
 
   // Membership test over sorted [start, end) ranges for monotonically

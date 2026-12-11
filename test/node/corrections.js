@@ -110,6 +110,35 @@ async function main() {
     "“Hello.” “Hello.”\n\nHello and I go.",
     "strict formal mode handles opening quotes, paragraphs, and pronoun I");
 
+  // --- Apostrophe-dropped contractions and I' contractions ---
+  for (const [typo, want] of [
+    ["im", "I'm"], ["Im", "I'm"], ["ive", "I've"], ["Ive", "I've"],
+    ["thats", "that's"], ["Thats", "That's"], ["youre", "you're"],
+    ["havent", "haven't"], ["arent", "aren't"], ["hes", "he's"],
+    ["shes", "she's"], ["theres", "there's"],
+  ]) {
+    H.eq(sw.classify(typo), "misspelled", `${typo} classifies as misspelled`);
+    H.eq(sw.pickCorrection(typo), want, `${typo} auto-picks ${want}`);
+    H.eq(sw.suggest(typo, 3)[0], want, `${typo} suggests ${want} first`);
+  }
+  H.eq(sw.classify("IM"), "unknown", "ALLCAPS IM stays unknown rather than misspelled");
+  H.eq(sw.localFix("im late and Im tired but ive tried thats why youre right").text,
+    "I'm late and I'm tired but I've tried that's why you're right",
+    "localFix rewrites apostrophe-dropped contractions in standard mode");
+  H.eq(sw.localFix("im glad ive got it", { profile: "casual" }).text,
+    "I'm glad I've got it",
+    "casual profile still fixes im -> I'm and ive -> I've");
+  H.ok(sw.tokenOk("i'm") && sw.tokenOk("I'm"), "tokenOk accepts both i'm and I'm");
+  H.eq(sw.localFix("Im home and im glad ive tried.").text, "I'm home and I'm glad I've tried.",
+    "Title-case Im and Ive rewrite cleanly alongside lowercase im and ive");
+  H.eq(sw.localFix("yes i'll go", { profile: "standard" }).text, "yes i'll go",
+    "standard keeps valid lowercase dictionary tokens unchanged");
+  const imHome = sw.decodePhraseWindow("imhome");
+  H.ok(imHome.some((h) => h.text === "i'm home"),
+    "decodePhraseWindow recovers missing space + apostrophe in i'm home");
+  const twoMiss = sw.localFix("goin gto im").text;
+  H.eq(twoMiss, "going to I'm", "multi-token cluster rewrite preserves I'm capitalization");
+
   // --- sectionRank skips disabled spell2026 when spell is reordered ---
   const ranks = sw.sectionRank({ checkers: { spell2026: { enabled: false, order: 0 }, spell: { enabled: true, order: 5 } } });
   H.eq(ranks.misspelled, 5, "sectionRank ignores disabled spell2026 when ordering misspelled");

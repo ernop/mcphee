@@ -579,6 +579,8 @@
     if (this.customWords.has(lower) || this.extraWords.has(lower)) return true;
     var plain = word.replace(/\u2019/g, "'");
     if (this._dictHas(plain, dicts) || this._dictHas(lower, dicts)) return true;
+    var pi = pronounIForm(lower);
+    if (pi && this._dictHas(pi, dicts)) return true;
     return false;
   };
 
@@ -591,9 +593,15 @@
     var r = null;
     if (this.freqRank) {
       r = this.freqRank.get(lower);
+      if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
+        var cr = CONTRACTION_FREQ_RANK[lower];
+        if (typeof r !== "number" || cr < r) r = cr;
+      }
       if (r === undefined && lower.indexOf("'") !== -1) {
         r = this.freqRank.get(lower.replace(/'/g, ""));
       }
+    } else if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
+      r = CONTRACTION_FREQ_RANK[lower];
     }
     if (typeof r === "number" && r > 0) return Math.log(r + 1);
     if (STOPWORDS.has(lower)) return Math.log(50);
@@ -673,6 +681,12 @@
       if (self._dictHas(cand, dicts) || self.customWords.has(cand) || self.extraWords.has(cand)) {
         seen.add(cand);
         out.push(cand);
+        return;
+      }
+      var pi = pronounIForm(cand);
+      if (pi && self._dictHas(pi, dicts)) {
+        seen.add(cand);
+        out.push(pi);
       }
     }
 
@@ -920,8 +934,7 @@
           || a.localeCompare(b);
       });
       this.suggestionCache.set(key, out.map(function (s) {
-        var styled = correctionStyle(word, s);
-        return s.indexOf(" ") !== -1 ? polishPronounI(styled) : styled;
+        return polishPronounI(correctionStyle(word, s));
       }));
     }
     return this.suggestionCache.get(key).slice(0, limit || 3);
@@ -946,7 +959,7 @@
     var singleWords = raw.filter(function (s) {
       if (s.indexOf(" ") !== -1) return false;
       var plain = s.replace(/\u2019/g, "'");
-      return /^[a-z]+(?:'[a-z]+)*$/.test(plain) && this._dictHas(plain, dicts);
+      return /^(?:[a-z]+(?:'[a-z]+)*|I(?:'[a-z]+)+)$/.test(plain) && this._dictHas(plain, dicts);
     }, this);
 
     var bestSingle = Infinity;
