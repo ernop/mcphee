@@ -1,5 +1,9 @@
 # McPhee changelog
 
+## Extension 0.4.4 — 2026-12-11
+
+Add Firefox for Android compatibility (`gecko_android` `strict_min_version: "142.0"`), viewport-bounded mobile popup/banner/toast widths, and an unlisted AMO signing helper (`personalize-spelling-mcphee/sign-unlisted.sh`).
+
 ## 3.14.3 — 2026-12-10
 
 Fix missing contraction auto-fixes and apostrophe frequency ranking so everyday apostrophe-dropped forms such as `im`, `Im`, `ive`, `thats`, `youre`, and `havent` classify cleanly and rank ahead of generic short words.

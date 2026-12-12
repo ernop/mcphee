@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "personalized-spelling",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Apply personalized-spelling to form inputs you allow, with optional hard submit blocking on misspellings. Only those forms are seen or checked.",
   "icons": {
     "32": "icons/icon-32.png",
@@ -17,6 +17,9 @@
         "required": ["none"],
         "optional": []
       }
+    },
+    "gecko_android": {
+      "strict_min_version": "142.0"
     }
   },
   "permissions": ["storage", "activeTab", "scripting"],
