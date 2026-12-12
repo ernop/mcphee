@@ -223,11 +223,20 @@
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var main = [label];
       var fixBtns = [];
+      var offeredList = [];
       if (classification === "misspelled" || classification === "unknown") {
         var seen = new Set();
         if (regionTo) {
           seen.add(spellingKey(regionTo));
+          offeredList.push(regionTo);
           fixBtns.push(button(regionTo, "mcphee-panel-suggestion", function () {
+            self._emitTelemetry({
+              kind: "panel_fix_accepted",
+              before_word: value,
+              after_word: regionTo,
+              offered: offeredList.slice(),
+              chosen_rank: 0,
+            });
             applyRegionFixes(value, regionTo);
           }));
         }
@@ -239,7 +248,16 @@
           var key = spellingKey(s);
           if (seen.has(key) || seen.size >= 3) return;
           seen.add(key);
+          var rank = offeredList.length;
+          offeredList.push(s);
           fixBtns.push(button(s, "mcphee-panel-suggestion", function () {
+            self._emitTelemetry({
+              kind: "panel_fix_accepted",
+              before_word: value,
+              after_word: s,
+              offered: offeredList.slice(),
+              chosen_rank: rank,
+            });
             replaceAllOccurrences(value, s);
           }));
         });
@@ -247,6 +265,13 @@
       if (!fixBtns.length && value.length > 1 && value === value.toUpperCase()) {
         var normal = value.charAt(0) + value.slice(1).toLowerCase();
         fixBtns.push(button(normal, "mcphee-panel-suggestion", function () {
+          self._emitTelemetry({
+            kind: "panel_fix_accepted",
+            before_word: value,
+            after_word: normal,
+            offered: [normal],
+            chosen_rank: 0,
+          });
           replaceAllOccurrences(value, normal);
         }));
       }
@@ -271,6 +296,13 @@
       label.className = "mcphee-panel-word mcphee-panel-word-culture";
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var fix = button(expected, "mcphee-panel-suggestion", function () {
+        self._emitTelemetry({
+          kind: "panel_fix_accepted",
+          before_word: value,
+          after_word: expected,
+          offered: [expected],
+          chosen_rank: 0,
+        });
         replaceAllOccurrences(value, expected);
       });
       var fixes = document.createElement("span");

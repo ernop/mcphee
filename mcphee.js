@@ -646,9 +646,23 @@ var McPhee = (function () {
     this.loadNotRareWords();
     this.remote = options.remote && options.remote.url ? options.remote : null;
     this.syncQueueKey = (this.remote && this.remote.queueStorageKey) || (this.storageKey + ":sync_queue");
+    this.onTelemetry = typeof options.onTelemetry === "function" ? options.onTelemetry : null;
     this._syncInFlight = null;
     this._lastSpellDicts = null;
   }
+
+  Checker.prototype.setTelemetryHandler = function (fn) {
+    this.onTelemetry = typeof fn === "function" ? fn : null;
+  };
+
+  Checker.prototype._emitTelemetry = function (event) {
+    if (!this.onTelemetry || !event) return;
+    try {
+      this.onTelemetry(Object.assign({ ts_ms: Date.now() }, event));
+    } catch (e) {
+      // Telemetry callbacks must never interrupt editing.
+    }
+  };
 
   // ---------- personal word lists and optional remote hub sync ----------
 
@@ -881,6 +895,7 @@ var McPhee = (function () {
     this.notRareWords.add(key);
     this.saveNotRareWords();
     this._queueSync("notRareAdd", "notRareRemove", key);
+    this._emitTelemetry({ kind: "dict_not_rare", before_word: key, after_word: key });
   };
 
   Checker.prototype.unmarkNotRare = function (word) {
@@ -908,6 +923,7 @@ var McPhee = (function () {
     this.ignoredWords.add(key);
     this.saveIgnoredWords();
     this._queueSync("ignoreAdd", "ignoreRemove", key);
+    this._emitTelemetry({ kind: "dict_ignore", before_word: key, after_word: key });
   };
 
   Checker.prototype.unignoreWord = function (word) {
@@ -915,6 +931,7 @@ var McPhee = (function () {
     this.ignoredWords.delete(key);
     this.saveIgnoredWords();
     this._queueSync("ignoreRemove", "ignoreAdd", key);
+    this._emitTelemetry({ kind: "dict_unignore", before_word: key, after_word: key });
   };
 
   Checker.prototype.unignoreAll = function () {
@@ -952,6 +969,7 @@ var McPhee = (function () {
     this.edit1Cache.clear();
     this.saveCustomDict();
     this._queueSync("add", "remove", key);
+    this._emitTelemetry({ kind: "dict_add", before_word: key, after_word: key });
   };
 
   Checker.prototype.removeCustomWord = function (word) {
@@ -1893,7 +1911,19 @@ var McPhee = (function () {
     }
     if (!span) return { applied: false, issue: issue };
     var applied = applyEdits(textarea, [span]);
-    return { applied: applied, from: text.slice(span.start, span.end), to: span.to, offset: span.start };
+    var fromText = text.slice(span.start, span.end);
+    if (applied) {
+      this._emitTelemetry({
+        kind: "backward_fix_accepted",
+        before_word: fromText,
+        after_word: span.to,
+        context_before: text.slice(Math.max(0, span.start - 64), span.start),
+        context_after: text.slice(span.end, Math.min(text.length, span.end + 64)),
+        offered: [span.to],
+        chosen_rank: 0,
+      });
+    }
+    return { applied: applied, from: fromText, to: span.to, offset: span.start };
   };
 
   // Plans all safe fixes from one analysis pass so exclusions, ignored words,
@@ -3653,11 +3683,20 @@ var McPhee = (function () {
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var main = [label];
       var fixBtns = [];
+      var offeredList = [];
       if (classification === "misspelled" || classification === "unknown") {
         var seen = new Set();
         if (regionTo) {
           seen.add(spellingKey(regionTo));
+          offeredList.push(regionTo);
           fixBtns.push(button(regionTo, "mcphee-panel-suggestion", function () {
+            self._emitTelemetry({
+              kind: "panel_fix_accepted",
+              before_word: value,
+              after_word: regionTo,
+              offered: offeredList.slice(),
+              chosen_rank: 0,
+            });
             applyRegionFixes(value, regionTo);
           }));
         }
@@ -3669,7 +3708,16 @@ var McPhee = (function () {
           var key = spellingKey(s);
           if (seen.has(key) || seen.size >= 3) return;
           seen.add(key);
+          var rank = offeredList.length;
+          offeredList.push(s);
           fixBtns.push(button(s, "mcphee-panel-suggestion", function () {
+            self._emitTelemetry({
+              kind: "panel_fix_accepted",
+              before_word: value,
+              after_word: s,
+              offered: offeredList.slice(),
+              chosen_rank: rank,
+            });
             replaceAllOccurrences(value, s);
           }));
         });
@@ -3677,6 +3725,13 @@ var McPhee = (function () {
       if (!fixBtns.length && value.length > 1 && value === value.toUpperCase()) {
         var normal = value.charAt(0) + value.slice(1).toLowerCase();
         fixBtns.push(button(normal, "mcphee-panel-suggestion", function () {
+          self._emitTelemetry({
+            kind: "panel_fix_accepted",
+            before_word: value,
+            after_word: normal,
+            offered: [normal],
+            chosen_rank: 0,
+          });
           replaceAllOccurrences(value, normal);
         }));
       }
@@ -3701,6 +3756,13 @@ var McPhee = (function () {
       label.className = "mcphee-panel-word mcphee-panel-word-culture";
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var fix = button(expected, "mcphee-panel-suggestion", function () {
+        self._emitTelemetry({
+          kind: "panel_fix_accepted",
+          before_word: value,
+          after_word: expected,
+          offered: [expected],
+          chosen_rank: 0,
+        });
         replaceAllOccurrences(value, expected);
       });
       var fixes = document.createElement("span");

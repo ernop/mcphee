@@ -305,6 +305,26 @@ async function main() {
     "queued offline word flushes cleanly on next syncRemote");
   sandbox.fetch = origFetch;
 
+  // --- onTelemetry callback for backward fix and word-list actions ---
+  const telemEvents = [];
+  sw.setTelemetryHandler((ev) => telemEvents.push(ev));
+  const ta = sandbox.fakeTextarea("go to teh store ", 16);
+  const fixRes = sw.applyNearestBackwardFix(ta);
+  H.ok(fixRes.applied && ta.value === "go to the store ", "applyNearestBackwardFix still fixes teh -> the");
+  sw.addCustomWord("telemword");
+  sw.ignoreWord("telemign");
+  sw.unignoreWord("telemign");
+  sw.markNotRare("telemrare");
+  sw.setTelemetryHandler(null);
+  const kinds = telemEvents.map((e) => e.kind);
+  H.ok(kinds.includes("backward_fix_accepted"), "onTelemetry emits backward_fix_accepted");
+  const bf = telemEvents.find((e) => e.kind === "backward_fix_accepted");
+  H.ok(bf && bf.before_word === "teh" && bf.after_word === "the" && bf.chosen_rank === 0,
+    "backward_fix_accepted carries before_word, after_word, and chosen_rank");
+  H.ok(kinds.includes("dict_add") && kinds.includes("dict_ignore")
+    && kinds.includes("dict_unignore") && kinds.includes("dict_not_rare"),
+    "onTelemetry emits dict_add, dict_ignore, dict_unignore, and dict_not_rare");
+
   H.finish();
 }
 

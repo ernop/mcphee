@@ -17,6 +17,7 @@
   var targets = [];         // [{ field, note, created, guardButton? }]
   var enabled = true;
   var remoteUrl = "";
+  var telemetryUrl = "";
   var mounts = [];
   var mounting = {};
   var observer = null;
@@ -52,12 +53,14 @@
       "mcphee_spelling_enabled",
       "mcphee_spelling_ui",
       "mcphee_remote_url",
+      "mcphee_telemetry_url",
     ]).then(function (data) {
       var all = data.mcphee_spelling_targets || {};
       targets = all[origin] || [];
       enabled = data.mcphee_spelling_enabled !== false;
       ui = normalizeUi((data.mcphee_spelling_ui || {})[origin]);
       remoteUrl = typeof data.mcphee_remote_url === "string" ? data.mcphee_remote_url.trim() : "";
+      telemetryUrl = typeof data.mcphee_telemetry_url === "string" ? data.mcphee_telemetry_url.trim() : "";
       syncMounts();
     });
   }
@@ -102,6 +105,14 @@
       customDictStorageKey: "__mcphee_spelling_unused__",
       exclude: WEB_EXCLUDES,
       autoSync: false,
+      onTelemetry: function (ev) {
+        if (!telemetryUrl || !ev) return;
+        api.runtime.sendMessage({
+          type: "mcphee-telemetry-event",
+          url: telemetryUrl,
+          event: Object.assign({ source: "mcphee-extension", page_origin: origin }, ev),
+        }).catch(function () {});
+      },
     };
     if (remoteUrl) {
       createOpts.remote = {

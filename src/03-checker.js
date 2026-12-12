@@ -34,9 +34,23 @@
     this.loadNotRareWords();
     this.remote = options.remote && options.remote.url ? options.remote : null;
     this.syncQueueKey = (this.remote && this.remote.queueStorageKey) || (this.storageKey + ":sync_queue");
+    this.onTelemetry = typeof options.onTelemetry === "function" ? options.onTelemetry : null;
     this._syncInFlight = null;
     this._lastSpellDicts = null;
   }
+
+  Checker.prototype.setTelemetryHandler = function (fn) {
+    this.onTelemetry = typeof fn === "function" ? fn : null;
+  };
+
+  Checker.prototype._emitTelemetry = function (event) {
+    if (!this.onTelemetry || !event) return;
+    try {
+      this.onTelemetry(Object.assign({ ts_ms: Date.now() }, event));
+    } catch (e) {
+      // Telemetry callbacks must never interrupt editing.
+    }
+  };
 
   // ---------- personal word lists and optional remote hub sync ----------
 
@@ -269,6 +283,7 @@
     this.notRareWords.add(key);
     this.saveNotRareWords();
     this._queueSync("notRareAdd", "notRareRemove", key);
+    this._emitTelemetry({ kind: "dict_not_rare", before_word: key, after_word: key });
   };
 
   Checker.prototype.unmarkNotRare = function (word) {
@@ -296,6 +311,7 @@
     this.ignoredWords.add(key);
     this.saveIgnoredWords();
     this._queueSync("ignoreAdd", "ignoreRemove", key);
+    this._emitTelemetry({ kind: "dict_ignore", before_word: key, after_word: key });
   };
 
   Checker.prototype.unignoreWord = function (word) {
@@ -303,6 +319,7 @@
     this.ignoredWords.delete(key);
     this.saveIgnoredWords();
     this._queueSync("ignoreRemove", "ignoreAdd", key);
+    this._emitTelemetry({ kind: "dict_unignore", before_word: key, after_word: key });
   };
 
   Checker.prototype.unignoreAll = function () {
@@ -340,6 +357,7 @@
     this.edit1Cache.clear();
     this.saveCustomDict();
     this._queueSync("add", "remove", key);
+    this._emitTelemetry({ kind: "dict_add", before_word: key, after_word: key });
   };
 
   Checker.prototype.removeCustomWord = function (word) {
@@ -1281,7 +1299,19 @@
     }
     if (!span) return { applied: false, issue: issue };
     var applied = applyEdits(textarea, [span]);
-    return { applied: applied, from: text.slice(span.start, span.end), to: span.to, offset: span.start };
+    var fromText = text.slice(span.start, span.end);
+    if (applied) {
+      this._emitTelemetry({
+        kind: "backward_fix_accepted",
+        before_word: fromText,
+        after_word: span.to,
+        context_before: text.slice(Math.max(0, span.start - 64), span.start),
+        context_after: text.slice(span.end, Math.min(text.length, span.end + 64)),
+        offered: [span.to],
+        chosen_rank: 0,
+      });
+    }
+    return { applied: applied, from: fromText, to: span.to, offset: span.start };
   };
 
   // Plans all safe fixes from one analysis pass so exclusions, ignored words,

@@ -36,11 +36,41 @@ function ensure(tabId) {
   });
 }
 
+var LOCAL_TELEMETRY_RE = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//;
+
+function sendLocalTelemetry(url, event) {
+  if (typeof url !== "string" || !LOCAL_TELEMETRY_RE.test(url)) {
+    return Promise.resolve({ ok: false, error: "non-localhost telemetry url rejected" });
+  }
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(event),
+  }).then(function (res) {
+    return res.text().then(function (text) {
+      var parsed = null;
+      try { parsed = text ? JSON.parse(text) : null; } catch (e) { /* non-JSON proxy/server error */ }
+      if (!res.ok) {
+        console.warn("[mcphee] local telemetry rejected:", res.status, parsed && parsed.error_code);
+        return { ok: false, status: res.status };
+      }
+      return parsed || { ok: true };
+    });
+  }).catch(function (err) {
+    console.warn("[mcphee] local telemetry unreachable:", err && err.message ? err.message : String(err));
+    return { ok: false, error: "unreachable" };
+  });
+}
+
 api.runtime.onMessage.addListener(function (message, sender, sendResponse) {
   if (message && message.type === "mcphee-spelling-ensure") {
     ensure(message.tabId).then(sendResponse).catch(function (err) {
       sendResponse({ ok: false, error: String(err && err.message ? err.message : err) });
     });
+    return true;
+  }
+  if (message && message.type === "mcphee-telemetry-event") {
+    sendLocalTelemetry(message.url, message.event).then(sendResponse);
     return true;
   }
 });
