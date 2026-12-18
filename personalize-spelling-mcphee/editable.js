@@ -421,6 +421,17 @@
         })
       : function () {};
 
+    var unbindWordChooser = global.McPhee && global.McPhee.bindWordChooser
+      ? global.McPhee.bindWordChooser(el, checker, {
+          isEnabled: function () { return enabled; },
+          getAnchorRect: function (start, end) {
+            var r = rangeFor(el, start, end);
+            return r ? r.getBoundingClientRect() : null;
+          },
+          onApplied: function () { refresh(true); },
+        })
+      : function () {};
+
     refresh(true);
 
     return {
@@ -488,6 +499,7 @@
         window.removeEventListener("resize", scheduleReposition);
         resizeObserver.disconnect();
         unbindControlTap();
+        unbindWordChooser();
         document.removeEventListener("selectionchange", onSelectionChange);
         layer.remove();
         unadapt(el);

@@ -41,6 +41,14 @@
     this.freqRank = freqRank || null;
     this.bigrams = options.bigrams || null;
     this.origins = options.origins || null;
+    this.thesaurusUrl = options.thesaurusUrl || null;
+    this.thesaurus = typeof options.thesaurus === "string"
+      ? parseThesaurus(options.thesaurus)
+      : (options.thesaurus || null);
+    this._thesaurusPromise = null;
+    this.contextualSynonyms = typeof options.contextualSynonyms === "function"
+      ? options.contextualSynonyms
+      : null;
     this.ignoredOriginSuggestions = new Set();
     this.echoWindowWords = options.echoWindowWords || 50;
     this.echoCommonRank = options.echoCommonRank || 2000;
@@ -63,6 +71,10 @@
 
   Checker.prototype.setTelemetryHandler = function (fn) {
     this.onTelemetry = typeof fn === "function" ? fn : null;
+  };
+
+  Checker.prototype.setContextualSynonymsHandler = function (fn) {
+    this.contextualSynonyms = typeof fn === "function" ? fn : null;
   };
 
   Checker.prototype._emitTelemetry = function (event) {

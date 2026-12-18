@@ -33,7 +33,7 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
-DATA_FILES="spec/rules.json spec/parity-fixtures.json vendor/typo/en_US.aff vendor/typo/en_US.dic vendor/typo/en_US_2026.aff vendor/typo/en_US_2026.dic vendor/wordfreq/en-30k.txt vendor/wordfreq/en-bigrams.txt vendor/etymology/en-origins.txt"
+DATA_FILES="spec/rules.json spec/parity-fixtures.json vendor/typo/en_US.aff vendor/typo/en_US.dic vendor/typo/en_US_2026.aff vendor/typo/en_US_2026.dic vendor/wordfreq/en-30k.txt vendor/wordfreq/en-bigrams.txt vendor/etymology/en-origins.txt vendor/etymology/en-thesaurus.txt vendor/etymology/README_origins.txt"
 WEB_FILES="mcphee.js mcphee.css vendor/typo/typo.min.js"
 
 if [ "$DATA_ONLY" -eq 1 ]; then

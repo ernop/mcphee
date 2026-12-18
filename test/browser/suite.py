@@ -980,6 +980,38 @@ def main():
         ok(abs(scroll_after - scroll_before) <= 2,
            f"accepting a suggestion preserves textarea scroll position ({scroll_before} -> {scroll_after})")
 
+        # --- Ctrl+Space word-origin synonym chooser (lazy-load, single-occurrence, undo, bare Control preserved) ---
+        chooser_text = "Britain was conquered by Rome. Later they conquered Gaul."
+        set_text_and_settle(page, chooser_text)
+        page.evaluate("""() => {
+            const ta = document.querySelector('.mcphee-textarea');
+            ta.focus();
+            ta.setSelectionRange(15, 15);  // inside first 'conquered'
+        }""")
+        page.keyboard.press("Control+Space")
+        page.wait_for_selector(".mcphee-chooser-chip", timeout=10000)
+        chooser_info = page.evaluate("""() => ({
+            meta: document.querySelector('.mcphee-chooser-meta')?.textContent || '',
+            germ: Array.from(document.querySelectorAll('.mcphee-chooser-chip-germanic')).map(e => e.textContent),
+            rom: Array.from(document.querySelectorAll('.mcphee-chooser-chip-romance')).map(e => e.textContent),
+        })""")
+        ok("Old French" in chooser_info["meta"] and "Latin" in chooser_info["meta"],
+           f"Ctrl+Space chooser shows etymology ancestry ({chooser_info['meta']})")
+        ok("overrun" in chooser_info["germ"] and "subdued" in chooser_info["rom"],
+           f"Ctrl+Space chooser groups inflected Germanic & Romance synonyms ({chooser_info})")
+        page.locator(".mcphee-chooser-chip-germanic", has_text="overrun").first.click()
+        page.wait_for_timeout(300)
+        after_pick = page.evaluate("document.querySelector('.mcphee-textarea').value")
+        ok(after_pick == "Britain was overrun by Rome. Later they conquered Gaul.",
+           f"chooser replaces only the targeted occurrence ({after_pick!r})")
+        ok(page.evaluate("document.querySelectorAll('.mcphee-chooser').length") == 0,
+           "chooser closes after applying replacement")
+        page.keyboard.press("Control+z")
+        page.wait_for_timeout(300)
+        after_undo = page.evaluate("document.querySelector('.mcphee-textarea').value")
+        ok(after_undo == chooser_text,
+           f"Ctrl+Z undoes chooser replacement ({after_undo!r})")
+
         browser.close()
 
         # --- merged personalized-spelling extension testbed (contenteditable + submit guard) ---

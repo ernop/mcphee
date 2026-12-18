@@ -107,11 +107,16 @@ document.getElementById("teach").addEventListener("click", function () {
     });
 });
 
-api.storage.local.get(["mcphee_spelling_enabled", "mcphee_dict", "mcphee_remote_url"]).then(function (data) {
+api.storage.local.get(["mcphee_spelling_enabled", "mcphee_dict", "mcphee_remote_url", "mcphee_llm_config"]).then(function (data) {
   document.getElementById("enabled").checked = data.mcphee_spelling_enabled !== false;
   document.getElementById("dict").textContent =
     "Personal dictionary: " + (data.mcphee_dict || []).length + " words (shared across sites in this browser).";
   document.getElementById("remote-url").value = data.mcphee_remote_url || "";
+  var llm = data.mcphee_llm_config || {};
+  document.getElementById("llm-url").value = llm.endpointUrl || "";
+  document.getElementById("llm-model").value = llm.model || "";
+  document.getElementById("llm-format").value = llm.wireFormat || "ollama_chat";
+  document.getElementById("llm-key").value = llm.apiKey || "";
 });
 
 document.getElementById("enabled").addEventListener("change", function (event) {
@@ -122,7 +127,23 @@ document.getElementById("sync-toggle").addEventListener("click", function () {
   document.getElementById("sync-box").classList.toggle("open");
 });
 
+document.getElementById("ai-toggle").addEventListener("click", function () {
+  document.getElementById("ai-box").classList.toggle("open");
+});
+
 document.getElementById("remote-save").addEventListener("click", function () {
   var value = document.getElementById("remote-url").value.trim();
   api.storage.local.set({ mcphee_remote_url: value });
+});
+
+document.getElementById("llm-save").addEventListener("click", function () {
+  var endpointUrl = document.getElementById("llm-url").value.trim();
+  var model = document.getElementById("llm-model").value.trim();
+  var wireFormat = document.getElementById("llm-format").value;
+  var apiKey = document.getElementById("llm-key").value.trim();
+  api.storage.local.set({
+    mcphee_llm_config: endpointUrl && model
+      ? { endpointUrl: endpointUrl, model: model, wireFormat: wireFormat, apiKey: apiKey }
+      : null,
+  });
 });

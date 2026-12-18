@@ -45,7 +45,9 @@
         "vendor/typo/en_US_2026.dic",
         "vendor/wordfreq/en-30k.txt",
         "vendor/wordfreq/en-bigrams.txt",
-        "vendor/etymology/en-origins.txt"
+        "vendor/etymology/en-origins.txt",
+        "vendor/etymology/en-thesaurus.txt",
+        "vendor/etymology/README_origins.txt"
       ],
       "matches": ["<all_urls>"]
     }

@@ -21,6 +21,7 @@ async function main() {
     freqUrl: "vendor/wordfreq/en-30k.txt",
     bigramUrl: "vendor/wordfreq/en-bigrams.txt",
     originsUrl: "vendor/etymology/en-origins.txt",
+    thesaurusUrl: "vendor/etymology/en-thesaurus.txt",
     customDictStorageKey: "parity_test_dict",
   });
 
@@ -90,6 +91,34 @@ async function main() {
     const res = sw.localFix(tc.text, { profile: tc.profile || "standard" });
     entries.forEach(([w]) => sw.removePersonalTypo(w));
     H.eq(res.text, tc.expected, `parity personalTypo [${tc.id}]`);
+  }
+
+  // 7. Lazy-loaded bidirectional etymology thesaurus cases
+  await sw.loadThesaurus();
+  for (const tc of fixtures.thesaurusCases || []) {
+    const res = sw.lookupSynonyms(tc.word, { prevWord: tc.prevWord || "" });
+    H.ok(!!res, `parity thesaurus [${tc.id}] returned result`);
+    H.eq(res.lemma, tc.expectedLemma, `parity thesaurus [${tc.id}] lemma`);
+    H.eq(res.slot, tc.expectedSlot, `parity thesaurus [${tc.id}] slot`);
+    H.ok(res.origin && res.origin.code === tc.expectedOriginCode,
+      `parity thesaurus [${tc.id}] origin code=${tc.expectedOriginCode} (got ${res.origin && res.origin.code})`);
+    if (tc.expectedDeepCode) {
+      H.eq(res.origin.deepCode, tc.expectedDeepCode, `parity thesaurus [${tc.id}] deepCode`);
+    }
+    const byStratum = {};
+    for (const s of res.senses) {
+      for (const g of s.groups) {
+        if (!byStratum[g.id]) byStratum[g.id] = new Set();
+        for (const it of g.items) byStratum[g.id].add(it.text);
+      }
+    }
+    for (const [stratum, wantedList] of Object.entries(tc.expectInStratum || {})) {
+      const gotSet = byStratum[stratum] || new Set();
+      for (const wanted of wantedList) {
+        H.ok(gotSet.has(wanted),
+          `parity thesaurus [${tc.id}] stratum=${stratum} contains '${wanted}' (got ${Array.from(gotSet).slice(0, 12).join(",")})`);
+      }
+    }
   }
 
   H.finish();

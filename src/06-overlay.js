@@ -246,6 +246,36 @@
     }
     document.addEventListener("selectionchange", onSelectionChange);
 
+    function caretRectForOffset(start, end) {
+      if (enabled) {
+        refresh();
+      } else {
+        mirrorStyles();
+        backdrop.textContent = textarea.value + "\n";
+        syncGeometry();
+        lastRendered = null;
+      }
+      syncScroll();
+      var walker = document.createTreeWalker(backdrop, NodeFilter.SHOW_TEXT);
+      var remaining = start;
+      var node;
+      while ((node = walker.nextNode())) {
+        var len = node.nodeValue.length;
+        if (remaining <= len) {
+          var range = document.createRange();
+          var sOff = Math.max(0, Math.min(remaining, len));
+          var eOff = Math.max(sOff, Math.min(sOff + Math.max(1, (end || start) - start), len));
+          range.setStart(node, sOff);
+          range.setEnd(node, eOff);
+          var rect = range.getBoundingClientRect();
+          if (rect && (rect.width > 0 || rect.height > 0)) return rect;
+          break;
+        }
+        remaining -= len;
+      }
+      return null;
+    }
+
     var unbindControlTap = bindControlTap(textarea, function () {
       if (!enabled) return;
       self.applyNearestBackwardFix(textarea, {
@@ -253,6 +283,12 @@
         rules: renderOpts.rules,
         checkers: renderOpts.checkers,
       });
+    });
+
+    var unbindWordChooser = bindWordChooser(textarea, self, {
+      isEnabled: function () { return enabled; },
+      getAnchorRect: caretRectForOffset,
+      onApplied: function () { refresh(true); },
     });
 
     applyVisibility();
@@ -346,6 +382,7 @@
         textarea.removeEventListener("scroll", onScroll);
         document.removeEventListener("selectionchange", onSelectionChange);
         unbindControlTap();
+        unbindWordChooser();
         textarea.classList.remove("mcphee-textarea");
         textarea.spellcheck = true;
         host.parentNode.insertBefore(textarea, host);

@@ -46,13 +46,21 @@ async function main() {
   H.eq(sw.wordOrigin("piano").code, "it", "piano -> Italian");
   H.eq(sw.wordOrigin("canyon").code, "es", "canyon -> Spanish");
   H.eq(sw.wordOrigin("sketch").code, "gm", "sketch -> Dutch / German");
+  H.eq(sw.wordOrigin("narrative").code, "fr", "narrative -> French (not Old English via Middle Scots)");
+  H.eq(sw.wordOrigin("subject").code, "fr", "subject -> French (calque of Greek does not reclassify as Greek)");
+  H.eq(sw.wordOrigin("subjected").code, "fr", "subjected -> French");
+  H.eq(sw.wordOrigin("object").code, "fr", "object -> French");
+  H.eq(sw.wordOrigin("zero").code, "ar", "zero -> Arabic");
 
-  // Living Germanic equivalents preserve casing and never suggest obsolete revivals.
+  // Living Germanic equivalents preserve casing and never suggest obsolete/slang/misclassified words.
   H.ok(sw.angloSuggestions("commence").includes("begin"), "commence -> begin");
   H.ok(sw.angloSuggestions("Commence").includes("Begin"), "Commence preserves title case");
   H.ok(sw.angloSuggestions("liberty").includes("freedom"), "liberty -> freedom");
   H.ok(sw.angloSuggestions("interrogate").includes("ask"), "interrogate -> ask");
   H.ok(sw.angloSuggestions("royal").includes("kingly"), "royal -> kingly");
+  H.ok(sw.angloSuggestions("conquer").includes("overrun"), "conquer -> overrun");
+  H.ok(!sw.angloSuggestions("defeat").includes("licking"), "defeat never suggests informal noun 'licking'");
+  H.ok(!sw.angloSuggestions("story").includes("narrative"), "story never suggests Romance 'narrative' as Anglo-Saxon");
   H.eq(sw.angloSuggestions("house").length, 0, "native Old English words get no Anglo-Saxon swap");
 
   // originReport computes composition and collects suggestions.

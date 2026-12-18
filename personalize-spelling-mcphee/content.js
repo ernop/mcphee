@@ -18,6 +18,7 @@
   var enabled = true;
   var remoteUrl = "";
   var telemetryUrl = "";
+  var llmConfig = null;
   var mounts = [];
   var mounting = {};
   var observer = null;
@@ -76,6 +77,35 @@
     };
   }
 
+  function normalizeLlmConfig(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    var url = typeof raw.endpointUrl === "string" ? raw.endpointUrl.trim() : "";
+    var model = typeof raw.model === "string" ? raw.model.trim() : "";
+    if (!url || !model) return null;
+    return {
+      endpointUrl: url,
+      model: model,
+      wireFormat: typeof raw.wireFormat === "string" && raw.wireFormat.trim() ? raw.wireFormat.trim() : "ollama_chat",
+      apiKey: typeof raw.apiKey === "string" ? raw.apiKey.trim() : "",
+    };
+  }
+
+  function makeContextualSynonymsHandler() {
+    if (!llmConfig) return null;
+    return function (req) {
+      return api.runtime.sendMessage({
+        type: "mcphee-contextual-synonyms",
+        config: llmConfig,
+        request: req,
+      }).then(function (res) {
+        if (!res || !res.ok) {
+          throw new Error((res && res.error) || "Contextual AI synonym request failed.");
+        }
+        return res.content;
+      });
+    };
+  }
+
   function loadState() {
     return api.storage.local.get([
       "mcphee_spelling_targets",
@@ -83,6 +113,7 @@
       "mcphee_spelling_ui",
       "mcphee_remote_url",
       "mcphee_telemetry_url",
+      "mcphee_llm_config",
     ]).then(function (data) {
       var all = data.mcphee_spelling_targets || {};
       targets = all[origin] || [];
@@ -90,6 +121,10 @@
       ui = normalizeUi((data.mcphee_spelling_ui || {})[origin]);
       remoteUrl = typeof data.mcphee_remote_url === "string" ? data.mcphee_remote_url.trim() : "";
       telemetryUrl = typeof data.mcphee_telemetry_url === "string" ? data.mcphee_telemetry_url.trim() : "";
+      llmConfig = normalizeLlmConfig(data.mcphee_llm_config);
+      if (checker && typeof checker.setContextualSynonymsHandler === "function") {
+        checker.setContextualSynonymsHandler(makeContextualSynonymsHandler());
+      }
       syncMounts();
     });
   }
@@ -127,6 +162,8 @@
         freqUrl: api.runtime.getURL("vendor/wordfreq/en-30k.txt"),
         bigramUrl: api.runtime.getURL("vendor/wordfreq/en-bigrams.txt"),
         originsUrl: api.runtime.getURL("vendor/etymology/en-origins.txt"),
+        thesaurusUrl: api.runtime.getURL("vendor/etymology/en-thesaurus.txt"),
+        contextualSynonyms: makeContextualSynonymsHandler(),
         profile: "standard",
         modality: "web_extension",
         storage: makeExtensionStorageAdapter(),
@@ -816,6 +853,12 @@
           },
         } : null;
         if (checker.remote) checker.syncRemote();
+      }
+    }
+    if (changes.mcphee_llm_config) {
+      llmConfig = normalizeLlmConfig(changes.mcphee_llm_config.newValue);
+      if (checker && typeof checker.setContextualSynonymsHandler === "function") {
+        checker.setContextualSynonymsHandler(makeContextualSynonymsHandler());
       }
     }
     var dictChanged = false;

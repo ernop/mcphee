@@ -1,5 +1,13 @@
 # McPhee changelog
 
+## 3.16.0 — 2026-12-18
+
+Upgrade the offline etymology compiler and add an on-demand, inflection-preserving, origin-grouped word chooser (`Ctrl+Space` on Web and Origins tab / single-word chip on Android) with an optional user-triggered contextual AI synonym hook.
+
+- **Etymology compiler fixes and OEWN 2026 upgrade (`scripts/build-etymology.py`, `vendor/etymology/en-origins.txt`, `vendor/etymology/README_origins.txt`):** Fixed `gmw-*` Scots classification (Middle Scots now maps to `gm` instead of `oe`, with transparent intermediary pass-through so `narrative` resolves to `fr`/deep `la`), added `es`/`it`/`pt` language code mappings so `zero` resolves to `ar`, filtered Latin calques of Greek (`subject`, `object`, `conscience` stay `fr`/deep `la`), cleaned nested Wiktionary template artifacts, removed slang/obsolete `[anglo]` suggestions while merging Wiktionary synonyms (60,252 words and 2,009 living Germanic equivalents), and updated CC BY-SA 4.0 / CC BY 4.0 attribution.
+- **Lazy offline etymology thesaurus (`vendor/etymology/en-thesaurus.txt`, `src/09b-thesaurus.js`, `spec/parity-fixtures.json`):** Compiled 27,919 ancestry chains (`[roots]`), exact verb/noun/adjective inflection tables (`[infl]`), and 34,071 sense-grouped Open English WordNet 2026 + Wiktionary synonym sets (`[senses]`) into a lazy-loaded asset synced via `scripts/sync-hosts.sh` and `personalize-spelling-mcphee/build.sh`. Added `loadThesaurus()`, `wordAncestry()`, `lookupSynonyms()`, `lookupContextualSynonyms()`, and shared cross-platform parity fixtures (`test/node/thesaurus.js`, `test/node/parity.js`).
+- **On-demand word chooser and opt-in AI context (`src/06-overlay.js`, `src/09b-thesaurus.js`, `mcphee.css`, `personalize-spelling-mcphee/`):** Bound `Ctrl+Space` on textareas and `contenteditable` fields to open a floating chooser showing word ancestry, sense-grouped Germanic / Latin-French / Greek / Other synonyms inflected and cased to match the target word (with auxiliary past-participle and determiner noun cues), single-occurrence undoable replacement, and an optional `"Context (AI)"` button backed by a user-configured endpoint in the extension popup whose output is re-classified against Wiktionary origins.
+
 ## 3.15.0 — 2026-12-18
 
 Extract all shared rules, lexical tables, profiles, caps styles, morphological stemmer rules, Viterbi/contextual scoring parameters, non-prose exclusions, and the trimmed modern dictionary supplement into one canonical `spec/rules.json` embedded by `scripts/build.js` and shared with native engines via `--data-only` sync and cross-platform parity fixtures (`spec/parity-fixtures.json`).

@@ -19,6 +19,8 @@
   .sync-row { display: flex; gap: 6px; margin-top: 4px; }
   .sync-row input { flex: 1; font: 12px ui-monospace, monospace; padding: 3px 6px; border-radius: 4px; border: 1px solid #555; background: #141820; color: #f5f5f5; }
   .footer-bar { display: flex; align-items: center; justify-content: space-between; margin-top: 6px; gap: 8px; }
+  .footer-btns { display: flex; gap: 4px; flex-shrink: 0; }
+  .sync-row select { font: 12px system-ui, sans-serif; padding: 3px 6px; border-radius: 4px; border: 1px solid #555; background: #141820; color: #f5f5f5; }
 </style>
 </head>
 <body>
@@ -27,16 +29,37 @@
   <div id="origin" class="muted"></div>
   <div id="targets"></div>
   <label><input type="checkbox" id="enabled"> Enabled</label>
-  <div id="privacy" class="muted">Only forms you allow are seen or checked. Nothing else changes.</div>
+  <div id="privacy" class="muted">Only forms you allow are seen or checked. Ctrl+Space opens word-origin synonyms.</div>
   <div class="footer-bar">
     <div id="dict" class="muted"></div>
-    <button id="sync-toggle" type="button">Sync</button>
+    <div class="footer-btns">
+      <button id="ai-toggle" type="button">AI</button>
+      <button id="sync-toggle" type="button">Sync</button>
+    </div>
   </div>
   <div id="sync-box" class="sync-box">
     <div class="muted">Dictionary hub URL (optional)</div>
     <div class="sync-row">
       <input id="remote-url" type="url" placeholder="https://example.com/api/mcphee/dict/">
       <button id="remote-save" type="button">Save</button>
+    </div>
+  </div>
+  <div id="ai-box" class="sync-box">
+    <div class="muted">Optional AI endpoint for Context (AI) button in Ctrl+Space chooser</div>
+    <div class="sync-row">
+      <input id="llm-url" type="url" placeholder="http://127.0.0.1:11434/api/chat">
+    </div>
+    <div class="sync-row">
+      <input id="llm-model" type="text" placeholder="Model (e.g. llama3.2)">
+      <select id="llm-format">
+        <option value="ollama_chat">Ollama chat</option>
+        <option value="openai_chat">OpenAI chat</option>
+        <option value="ollama_generate">Ollama generate</option>
+      </select>
+    </div>
+    <div class="sync-row">
+      <input id="llm-key" type="password" placeholder="API key (optional for local)">
+      <button id="llm-save" type="button">Save</button>
     </div>
   </div>
   <script src="popup.js"></script>
