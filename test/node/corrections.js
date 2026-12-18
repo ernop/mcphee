@@ -303,7 +303,61 @@ async function main() {
   const r2 = await synced.syncRemote();
   H.ok(r2.ok && serverState.words.includes("offlineword"),
     "queued offline word flushes cleanly on next syncRemote");
+
+  // Remote deletion by another device must NOT be resurrected by localSeed on next GET.
+  serverState.words = serverState.words.filter((w) => w !== "localword");
+  const r3 = await synced.syncRemote();
+  H.ok(r3.ok && !synced.listCustomWords().includes("localword") && !serverState.words.includes("localword"),
+    "subsequent GET honors remote deletion without resurrecting deleted words");
+
+  // Mid-flight local edit queued while a POST is still in flight must NOT be wiped.
+  let releasePost;
+  const heldPost = new Promise((res) => { releasePost = res; });
+  const prevFetch = sandbox.fetch;
+  let postCount = 0;
+  sandbox.fetch = (url, init) => {
+    if (String(url) === "/api/mcphee/dict/" && init && init.method === "POST") {
+      postCount++;
+      if (postCount === 1) {
+        return heldPost.then(() => prevFetch(url, init));
+      }
+    }
+    return prevFetch(url, init);
+  };
+  synced.addCustomWord("inflight_first");
+  const firstPostPromise = synced._syncInFlight;
+  synced.addCustomWord("inflight_second");
+  releasePost();
+  await firstPostPromise;
+  await synced.syncRemote();
+  H.ok(serverState.words.includes("inflight_first") && serverState.words.includes("inflight_second"),
+    "mid-flight mutations queued during POST are preserved and flushed");
+
   sandbox.fetch = origFetch;
+
+  // Honest rankOf: marking a word not-rare never fabricates fake rank 1.
+  const honestRankBefore = sw.rankOf("obstreperously");
+  sw.markNotRare("obstreperously");
+  H.eq(sw.rankOf("obstreperously"), honestRankBefore,
+    "rankOf returns truthful corpus rank even after markNotRare");
+  H.ok(sw.isNotRare("obstreperously"), "isNotRare reports explicit user exemption");
+  sw.unmarkNotRare("obstreperously");
+
+  // Personal cognitive typos and explicit private snippets (no telemetry leak).
+  sw.setPersonalTypo("privelege", "privilege");
+  H.eq(sw.localFix("That privelege matters.").text, "That privilege matters.",
+    "personalTypos fixes user-specific cognitive misspelling");
+  sw.removePersonalTypo("privelege");
+
+  sw.setSnippet("myemail", "user@example.org", { isPrivate: true });
+  sw.setSnippet("sig", "Best regards,", { isPrivate: false });
+  H.eq(sw.matchSnippets("mye").length, 1, "matchSnippets finds private snippet when allowed");
+  H.eq(sw.matchSnippets("mye", { allowPrivate: false }).length, 0,
+    "matchSnippets excludes private snippets when allowPrivate=false");
+  H.eq(sw.matchSnippets("si", { allowPrivate: false })[0].expansion, "Best regards,",
+    "matchSnippets keeps non-private snippets when allowPrivate=false");
+  sw.removeSnippet("myemail");
+  sw.removeSnippet("sig");
 
   // --- onTelemetry callback for backward fix and word-list actions ---
   const telemEvents = [];
@@ -321,6 +375,8 @@ async function main() {
   const bf = telemEvents.find((e) => e.kind === "backward_fix_accepted");
   H.ok(bf && bf.before_word === "teh" && bf.after_word === "the" && bf.chosen_rank === 0,
     "backward_fix_accepted carries before_word, after_word, and chosen_rank");
+  H.ok(bf && typeof bf.operation_id === "string" && bf.operation_id.startsWith("op_") && bf.modality === "web_editor",
+    "telemetry events carry causal operation_id and modality");
   H.ok(kinds.includes("dict_add") && kinds.includes("dict_ignore")
     && kinds.includes("dict_unignore") && kinds.includes("dict_not_rare"),
     "onTelemetry emits dict_add, dict_ignore, dict_unignore, and dict_not_rare");

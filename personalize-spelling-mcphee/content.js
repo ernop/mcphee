@@ -27,17 +27,46 @@
   var EDITABLE_SEL = 'textarea, input[type="text"], input[type="search"], input[type="email"], input[type="url"], input:not([type]), [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]';
   var BUTTONISH_SEL = 'button, input[type="submit"], input[type="button"], [role="button"], a';
 
-  // Exclusions for web prose: explicit URLs, www domains, plausible web
-  // domains with common TLDs, email addresses, @handles, and #hashtags.
-  // Deliberately avoids bare foo.bar matching so missing spaces after a period
-  // (such as "hello.teh") remain checked.
-  var WEB_EXCLUDES = [
-    /\bhttps?:\/\/[^\s<>()]+/gi,
-    /\bwww\.[^\s<>()]+/gi,
-    /\b[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.(?:com|org|net|edu|gov|io|co|ai|dev|app|gg|tv|me|uk|de|jp|fr|ca|au|info|biz|xyz|news|substack|localhost)(?:\/[^\s<>()]*)?\b/gi,
-    /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g,
-    /[@#][\w']+/g,
-  ];
+  // Exclusions for web prose derived directly from McPhee's canonical spec
+  // (explicit URLs, www domains, plausible web domains, emails, @handles, #hashtags).
+  var WEB_EXCLUDES = typeof McPhee.webExclusions === "function"
+    ? McPhee.webExclusions()
+    : [];
+
+  // In-memory cache synchronized cleanly with browser.storage.local so Checker
+  // uses a genuine storage adapter without dummy localStorage keys or monkey-patching.
+  var extStoreCache = {};
+  var pendingSelfWrites = {};
+  var EXT_STORE_KEYS = {
+    mcphee_dict: true,
+    mcphee_ignored: true,
+    mcphee_notrare: true,
+    mcphee_personal_typos: true,
+    mcphee_repeat_exempt: true,
+    mcphee_snippets: true,
+    mcphee_sync_queue: true,
+    mcphee_sync_seeded: true,
+  };
+
+  function makeExtensionStorageAdapter() {
+    return {
+      load: function (key, fallback) {
+        return Object.prototype.hasOwnProperty.call(extStoreCache, key)
+          ? extStoreCache[key]
+          : fallback;
+      },
+      save: function (key, value) {
+        extStoreCache[key] = value;
+        pendingSelfWrites[key] = (pendingSelfWrites[key] || 0) + 1;
+        var patch = {};
+        patch[key] = value;
+        api.storage.local.set(patch).catch(function () {
+          pendingSelfWrites[key] = Math.max(0, (pendingSelfWrites[key] || 1) - 1);
+        });
+        return true;
+      },
+    };
+  }
 
   function normalizeUi(raw) {
     var next = raw && typeof raw === "object" ? raw : {};
@@ -82,73 +111,57 @@
     });
   }
 
-  function syncExtensionWordLists(ch) {
-    api.storage.local.set({
-      mcphee_dict: Array.from(ch.customWords).sort(),
-      mcphee_ignored: Array.from(ch.ignoredWords).sort(),
-      mcphee_notrare: Array.from(ch.notRareWords).sort(),
-    });
-  }
-
   function ensureChecker() {
     if (checker) return Promise.resolve(checker);
     if (checkerLoading) return checkerLoading;
-    var createOpts = {
-      affUrl: api.runtime.getURL("vendor/typo/en_US.aff"),
-      dicUrl: api.runtime.getURL("vendor/typo/en_US.dic"),
-      affUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.aff"),
-      dicUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.dic"),
-      freqUrl: api.runtime.getURL("vendor/wordfreq/en-30k.txt"),
-      bigramUrl: api.runtime.getURL("vendor/wordfreq/en-bigrams.txt"),
-      originsUrl: api.runtime.getURL("vendor/etymology/en-origins.txt"),
-      profile: "standard",
-      customDictStorageKey: "__mcphee_spelling_unused__",
-      exclude: WEB_EXCLUDES,
-      autoSync: false,
-      onTelemetry: function (ev) {
-        if (!telemetryUrl || !ev) return;
-        api.runtime.sendMessage({
-          type: "mcphee-telemetry-event",
-          url: telemetryUrl,
-          event: Object.assign({ source: "mcphee-extension", page_origin: origin }, ev),
-        }).catch(function () {});
-      },
-    };
-    if (remoteUrl) {
-      createOpts.remote = {
-        url: remoteUrl,
-        credentials: "include",
-        onSync: function () {
-          if (!checker) return;
-          syncExtensionWordLists(checker);
-          mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
+    checkerLoading = api.storage.local.get(Object.keys(EXT_STORE_KEYS)).then(function (stored) {
+      stored = stored || {};
+      Object.keys(EXT_STORE_KEYS).forEach(function (k) {
+        if (Object.prototype.hasOwnProperty.call(stored, k)) extStoreCache[k] = stored[k];
+      });
+      var createOpts = {
+        affUrl: api.runtime.getURL("vendor/typo/en_US.aff"),
+        dicUrl: api.runtime.getURL("vendor/typo/en_US.dic"),
+        affUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.aff"),
+        dicUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.dic"),
+        freqUrl: api.runtime.getURL("vendor/wordfreq/en-30k.txt"),
+        bigramUrl: api.runtime.getURL("vendor/wordfreq/en-bigrams.txt"),
+        originsUrl: api.runtime.getURL("vendor/etymology/en-origins.txt"),
+        profile: "standard",
+        modality: "web_extension",
+        storage: makeExtensionStorageAdapter(),
+        customDictStorageKey: "mcphee_dict",
+        ignoreStorageKey: "mcphee_ignored",
+        notRareStorageKey: "mcphee_notrare",
+        personalTyposStorageKey: "mcphee_personal_typos",
+        repeatExemptStorageKey: "mcphee_repeat_exempt",
+        snippetsStorageKey: "mcphee_snippets",
+        exclude: WEB_EXCLUDES,
+        autoSync: false,
+        onTelemetry: function (ev) {
+          if (!telemetryUrl || !ev) return;
+          api.runtime.sendMessage({
+            type: "mcphee-telemetry-event",
+            url: telemetryUrl,
+            event: Object.assign({ source: "mcphee-extension", page_origin: origin }, ev),
+          }).catch(function () {});
         },
       };
-    }
-    checkerLoading = Promise.all([
-      McPhee.create(createOpts),
-      api.storage.local.get(["mcphee_dict", "mcphee_ignored", "mcphee_notrare"]),
-    ]).then(function (results) {
-      checker = results[0];
-      var stored = results[1] || {};
-      checker.customWords = new Set((stored.mcphee_dict || []).map(function (w) {
-        return String(w).toLowerCase();
-      }));
-      checker.ignoredWords = new Set((stored.mcphee_ignored || []).map(function (w) {
-        return String(w).toLowerCase();
-      }));
-      checker.notRareWords = new Set((stored.mcphee_notrare || []).map(function (w) {
-        return String(w).toLowerCase();
-      }));
-      checker.saveCustomDict = function () {
-        api.storage.local.set({ mcphee_dict: Array.from(checker.customWords).sort() });
-      };
-      checker.saveIgnoredWords = function () {
-        api.storage.local.set({ mcphee_ignored: Array.from(checker.ignoredWords).sort() });
-      };
-      checker.saveNotRareWords = function () {
-        api.storage.local.set({ mcphee_notrare: Array.from(checker.notRareWords).sort() });
-      };
+      if (remoteUrl) {
+        createOpts.remote = {
+          url: remoteUrl,
+          credentials: "include",
+          queueStorageKey: "mcphee_sync_queue",
+          seededStorageKey: "mcphee_sync_seeded",
+          onSync: function () {
+            if (!checker) return;
+            mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
+          },
+        };
+      }
+      return McPhee.create(createOpts);
+    }).then(function (created) {
+      checker = created;
       if (checker.remote) checker.syncRemote();
       return checker;
     }).catch(function (err) {
@@ -796,8 +809,9 @@
         checker.remote = remoteUrl ? {
           url: remoteUrl,
           credentials: "include",
+          queueStorageKey: "mcphee_sync_queue",
+          seededStorageKey: "mcphee_sync_seeded",
           onSync: function () {
-            syncExtensionWordLists(checker);
             mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
           },
         } : null;
@@ -805,25 +819,25 @@
       }
     }
     var dictChanged = false;
-    if (changes.mcphee_dict && checker) {
-      checker.customWords = new Set((changes.mcphee_dict.newValue || []).map(function (w) {
-        return String(w).toLowerCase();
-      }));
+    function consumeExternal(key, reloadFn) {
+      if (!changes[key] || !checker) return;
+      if ((pendingSelfWrites[key] || 0) > 0) {
+        pendingSelfWrites[key]--;
+        return;
+      }
+      extStoreCache[key] = changes[key].newValue;
+      reloadFn.call(checker);
       dictChanged = true;
     }
-    if (changes.mcphee_ignored && checker) {
-      checker.ignoredWords = new Set((changes.mcphee_ignored.newValue || []).map(function (w) {
-        return String(w).toLowerCase();
-      }));
-      dictChanged = true;
-    }
-    if (changes.mcphee_notrare && checker) {
-      checker.notRareWords = new Set((changes.mcphee_notrare.newValue || []).map(function (w) {
-        return String(w).toLowerCase();
-      }));
-      dictChanged = true;
-    }
+    consumeExternal("mcphee_dict", checker && checker.loadCustomDict);
+    consumeExternal("mcphee_ignored", checker && checker.loadIgnoredWords);
+    consumeExternal("mcphee_notrare", checker && checker.loadNotRareWords);
+    consumeExternal("mcphee_personal_typos", checker && checker.loadPersonalTypos);
+    consumeExternal("mcphee_repeat_exempt", checker && checker.loadRepeatExemptWords);
+    consumeExternal("mcphee_snippets", checker && checker.loadSnippets);
     if (dictChanged) {
+      checker.suggestionCache.clear();
+      checker.edit1Cache.clear();
       mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
     }
   });

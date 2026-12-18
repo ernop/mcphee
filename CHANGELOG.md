@@ -1,5 +1,13 @@
 # McPhee changelog
 
+## 3.15.0 — 2026-12-18
+
+Extract all shared rules, lexical tables, profiles, caps styles, morphological stemmer rules, Viterbi/contextual scoring parameters, non-prose exclusions, and the trimmed modern dictionary supplement into one canonical `spec/rules.json` embedded by `scripts/build.js` and shared with native engines via `--data-only` sync and cross-platform parity fixtures (`spec/parity-fixtures.json`).
+
+- **Canonical base dictionary and shared spec (`spec/rules.json`, `spec/parity-fixtures.json`, `scripts/build.js`, `scripts/sync-hosts.sh`):** Established `en_US_2026` plus a trimmed shared supplement (16 genuinely missing lowercase words and 14 properly cased tech/brand terms) as the canonical base dictionary across platforms; added `--data-only` to `scripts/sync-hosts.sh` so native non-JS consumers sync linguistic data and spec files without copying web runtime files; added `test/node/parity.js` covering all shared fixtures.
+- **Internal honesty and personal knowledge separation (`src/03-checker.js`, `src/04-repetition.js`, `src/06-overlay.js`, `src/07-panel.js`, `src/09-origins.js`):** Separated word-origin visualization marks (`originMarks()`) from error `issues[]` so `analyze()` never emits synthetic non-error origin items; made `rankOf()` return truthful corpus/morphological frequency ranks without synthetic rank `1` for `notRareWords` (`isNotRare()` checked explicitly); added honest fix provenance (`source`) and causal telemetry fields (`operation_id`, `modality`); added `personalTypos`, `repeatExemptWords`, and explicit privacy-flagged `snippets` (never emitted to telemetry or page DOM); added a clean `storage` adapter option and fixed `syncRemote()` so remote deletions are never resurrected after initial seed and mid-flight queued mutations are preserved; fixed `personalize-spelling-mcphee/content.js` and `editable.js` to use the storage adapter with echo suppression and preserve `originGroups`.
+- **Architecture principles (`docs/ARCHITECTURE-PRINCIPLES.md`, `AGENTS.md`, `docs/product-decisions.md`):** Recorded the four-layer separation of concerns, internal honesty rule, mandatory workaround call-out rule, and ban on fake blurred or pulsing loading placeholders.
+
 ## Extension 0.4.4 — 2026-12-11
 
 Add Firefox for Android compatibility (`gecko_android` `strict_min_version: "142.0"`), viewport-bounded mobile popup/banner/toast widths, and an unlisted AMO signing helper (`personalize-spelling-mcphee/sign-unlisted.sh`).

@@ -249,6 +249,7 @@
       profile: opts && opts.profile,
       rules: opts && opts.rules,
       checkers: opts && opts.checkers,
+      originGroups: opts && opts.originGroups,
     };
     var layer = document.createElement("div");
     layer.className = "mcphee-ce-layer";
@@ -362,6 +363,10 @@
       try {
         var optsForRun = Object.assign({}, renderOpts, { caret: typingCaretOf(el), includeFixes: false });
         issues = checker.analyze(text, optsForRun);
+        if (checker.origins && typeof checker.originMarks === "function") {
+          var origins = checker.originMarks(text, optsForRun, issues);
+          if (origins.length) issues = issues.concat(origins);
+        }
       } catch (err) {
         integrityFailed = true;
         clearLayer();

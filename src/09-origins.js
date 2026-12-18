@@ -38,14 +38,7 @@
     if (lower.endsWith("'s")) out.push(lower.slice(0, -2));
     var base = lower.indexOf("'") !== -1 ? lower.split("'")[0] : lower;
     if (base !== lower) out.push(base);
-    var suffixes = [
-      ["ies", "y"], ["ied", "y"], ["ier", "y"], ["iest", "y"], ["ily", "y"],
-      ["iness", "y"], ["ened", ""], ["ened", "e"], ["ening", ""], ["ening", "e"],
-      ["ing", ""], ["ing", "e"], ["ed", ""], ["ed", "e"], ["en", ""], ["en", "e"],
-      ["es", ""], ["s", ""], ["ly", ""], ["ness", ""], ["ment", ""],
-      ["ful", ""], ["less", ""], ["er", ""], ["er", "e"], ["est", ""],
-      ["est", "e"], ["able", ""], ["able", "e"], ["ible", ""],
-    ];
+    var suffixes = ORIGIN_STEM_RULES;
     for (var i = 0; i < suffixes.length; i++) {
       var suf = suffixes[i][0], rep = suffixes[i][1];
       if (base.length > suf.length + 2 && base.endsWith(suf)) {
@@ -172,35 +165,55 @@
     };
   };
 
-  // Appends non-overlapping origin issues for overlay display when the origin
-  // checker is enabled. Never covers a span already flagged by another checker.
-  Checker.prototype.addOriginIssues = function (words, issues, opts) {
-    if (!this.origins) return;
-    var filterGroups = opts && opts.originGroups ? opts.originGroups : null;
+  // Computes non-overlapping word-origin visualization marks separately from
+  // writing issues so origin highlights never pollute error arrays or counts.
+  Checker.prototype.originMarks = function (text, opts, existingIssues) {
+    if (!this.origins) return [];
+    opts = opts || {};
+    var checkers = this.resolveCheckers(opts);
+    var rules = rulesFromCheckers(checkers);
+    if (!rules.origin && !opts.force) return [];
+    var dicts = this.spellDictsOf(checkers);
+    var filterGroups = opts.originGroups || null;
+    var issues = existingIssues || this.analyze(text, Object.assign({}, opts, { includeFixes: false }));
     var occupied = issues
       .map(function (it) { return [it.start, it.end]; })
       .sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
-    var cursor = rangeCursor(occupied);
-
-    for (var i = 0; i < words.length; i++) {
-      var w = words[i];
-      if (w.cls !== "ok") continue;
-      if (cursor(w.start, w.end)) continue;
-      var info = this.wordOrigin(w.value);
+    var mergedOccupied = [];
+    occupied.forEach(function (r) {
+      var last = mergedOccupied[mergedOccupied.length - 1];
+      if (last && r[0] <= last[1]) {
+        if (r[1] > last[1]) last[1] = r[1];
+      } else {
+        mergedOccupied.push(r.slice());
+      }
+    });
+    var occCursor = rangeCursor(mergedOccupied);
+    var excluded = rangeCursor(this.excludedRanges(text, opts));
+    var marks = [];
+    WORD_RE.lastIndex = 0;
+    var m;
+    while ((m = WORD_RE.exec(text)) !== null) {
+      var start = m.index;
+      var end = start + m[0].length;
+      if (excluded(start, end)) continue;
+      if (occCursor(start, end)) continue;
+      if (this._classify(m[0], dicts) !== "ok") continue;
+      var info = this.wordOrigin(m[0]);
       if (!info) continue;
       if (filterGroups && filterGroups.length && filterGroups.indexOf(info.group) === -1) continue;
-      issues.push({
+      marks.push({
         kind: "origin",
-        value: w.value,
-        start: w.start,
-        end: w.end,
-        classification: "origin-" + info.group,
+        value: m[0],
+        start: start,
+        end: end,
         originCode: info.code,
         originLabel: info.label,
         originGroup: info.group,
         germanic: info.germanic,
       });
     }
+    return marks;
   };
 
   // Replaces every non-excluded prose occurrence of `wordKey` with a living

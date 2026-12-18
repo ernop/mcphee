@@ -172,6 +172,7 @@
       var n = normWord(w.value);
       if (n.length < 4 || STOPWORDS.has(n)
         || this.customWords.has(n) || this.extraWords.has(n)
+        || this.isRepeatExempt(n)
         || this.ignoredRepeats.has(pluralKey(n))) { norms[i] = null; continue; }
       norms[i] = n;
     }
@@ -270,7 +271,7 @@
       }
       var expectedGap = total / k;
       var rank = self.rankOf(key);
-      var rare = rank === null ? false : rank >= self.obscureRank;
+      var rare = self.isNotRare(key) ? false : (rank === null ? false : rank >= self.obscureRank);
       rows.push({
         value: entry.value, key: key, count: k,
         minGap: minGap, expectedGap: Math.round(expectedGap),

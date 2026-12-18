@@ -6,8 +6,25 @@
     this.dicts = { primary: dict };
     if (options.dict2026) this.dicts.y2026 = options.dict2026;
     this.extraWords = new Set((options.extraWords || []).map(spellingKey));
+    this.storage = options.storage && typeof options.storage.load === "function"
+      && typeof options.storage.save === "function"
+      ? options.storage
+      : { load: readStorageJson, save: writeStorageJson };
     this.storageKey = options.customDictStorageKey || "mcphee_custom_dict";
     this.autofixMap = Object.assign({}, COMMON_TYPOS, options.autofixMap || {});
+    this.personalTyposStorageKey = options.personalTyposStorageKey || (this.storageKey + ":personal_typos");
+    this.personalTypos = {};
+    this.loadPersonalTypos();
+    if (options.personalTypos && typeof options.personalTypos === "object") {
+      Object.keys(options.personalTypos).forEach(function (k) {
+        var lk = spellingKey(k);
+        var val = String(options.personalTypos[k] || "").trim();
+        if (lk && val) this.personalTypos[lk] = val;
+      }, this);
+    }
+    this.snippetsStorageKey = options.snippetsStorageKey || (this.storageKey + ":snippets");
+    this.snippets = [];
+    this.loadSnippets();
     this.defaultProfile = options.profile && PROFILES[options.profile] ? options.profile : "standard";
     this.defaultRuleOverrides = options.rules || {};
     this.defaultCheckerOverrides = options.checkers || {};
@@ -29,11 +46,16 @@
     this.echoCommonRank = options.echoCommonRank || 2000;
     this.obscureRank = options.obscureRank || 10000;
     this.ignoredRepeats = new Set();
+    this.repeatExemptStorageKey = options.repeatExemptStorageKey || (this.storageKey + ":repeat_exempt");
+    this.repeatExemptWords = new Set();
+    this.loadRepeatExemptWords();
     this.notRareStorageKey = options.notRareStorageKey || (this.storageKey + ":notrare");
     this.notRareWords = new Set();
     this.loadNotRareWords();
     this.remote = options.remote && options.remote.url ? options.remote : null;
     this.syncQueueKey = (this.remote && this.remote.queueStorageKey) || (this.storageKey + ":sync_queue");
+    this.syncSeededKey = (this.remote && this.remote.seededStorageKey) || (this.storageKey + ":sync_seeded");
+    this.modality = options.modality || "web_editor";
     this.onTelemetry = typeof options.onTelemetry === "function" ? options.onTelemetry : null;
     this._syncInFlight = null;
     this._lastSpellDicts = null;
@@ -46,10 +68,22 @@
   Checker.prototype._emitTelemetry = function (event) {
     if (!this.onTelemetry || !event) return;
     try {
-      this.onTelemetry(Object.assign({ ts_ms: Date.now() }, event));
+      this.onTelemetry(Object.assign({
+        ts_ms: Date.now(),
+        operation_id: event.operation_id || createOperationId(),
+        modality: event.modality || this.modality,
+      }, event));
     } catch (e) {
       // Telemetry callbacks must never interrupt editing.
     }
+  };
+
+  Checker.prototype._readStore = function (key, fallback) {
+    return this.storage.load(key, fallback);
+  };
+
+  Checker.prototype._writeStore = function (key, value) {
+    return this.storage.save(key, value);
   };
 
   // ---------- personal word lists and optional remote hub sync ----------
@@ -78,7 +112,7 @@
       ignoreAdd: [], ignoreRemove: [],
       notRareAdd: [], notRareRemove: [],
     };
-    var q = readStorageJson(this.syncQueueKey, empty);
+    var q = this._readStore(this.syncQueueKey, empty);
     if (!q || typeof q !== "object") return empty;
     return {
       add: Array.isArray(q.add) ? q.add : [],
@@ -95,9 +129,21 @@
     var q = this._readSyncQueue();
     q[removeKey] = q[removeKey].filter(function (w) { return w !== word; });
     if (q[addKey].indexOf(word) === -1) q[addKey].push(word);
-    writeStorageJson(this.syncQueueKey, q);
+    this._writeStore(this.syncQueueKey, q);
     this.syncRemote();
   };
+
+  function subtractSyncedQueue(current, sent) {
+    var keys = ["add", "remove", "ignoreAdd", "ignoreRemove", "notRareAdd", "notRareRemove"];
+    var next = {};
+    var remaining = 0;
+    keys.forEach(function (k) {
+      var sentSet = new Set(sent[k] || []);
+      next[k] = (current[k] || []).filter(function (item) { return !sentSet.has(item); });
+      remaining += next[k].length;
+    });
+    return { queue: next, remaining: remaining };
+  }
 
   Checker.prototype._remoteHeaders = function (isPost) {
     var headers = {};
@@ -112,7 +158,7 @@
   };
 
   Checker.prototype._applyRemoteState = function (data) {
-    if (!data || typeof data !== "object") return;
+    if (!data || typeof data !== "object") return false;
     var changed = false;
     if (Array.isArray(data.words)) {
       var nextWords = new Set(data.words.map(spellingKey).filter(Boolean));
@@ -149,7 +195,9 @@
   };
 
   // Syncs customWords, ignoredWords, and notRareWords with the configured
-  // remote dictionary hub (union-safe adds, explicit queued removes).
+  // remote dictionary hub. Initial seed runs only once before the first
+  // successful sync so remote deletions on other devices are never resurrected;
+  // in-flight local edits queued during a POST are preserved and flushed next.
   Checker.prototype.syncRemote = function () {
     if (!this.remote || !this.remote.url || typeof fetch !== "function") {
       return Promise.resolve({ ok: false, skipped: true });
@@ -157,10 +205,12 @@
     if (this._syncInFlight) return this._syncInFlight;
     var self = this;
     var queue = this._readSyncQueue();
-    var hasQueue = queue.add.length || queue.remove.length
+    var hasQueue = !!(queue.add.length || queue.remove.length
       || queue.ignoreAdd.length || queue.ignoreRemove.length
-      || queue.notRareAdd.length || queue.notRareRemove.length;
-    var localSeed = !hasQueue && (this.customWords.size || this.ignoredWords.size || this.notRareWords.size);
+      || queue.notRareAdd.length || queue.notRareRemove.length);
+    var alreadySeeded = !!this._readStore(this.syncSeededKey, false);
+    var localSeed = !hasQueue && !alreadySeeded
+      && !!(this.customWords.size || this.ignoredWords.size || this.notRareWords.size);
     var method = hasQueue ? "POST" : "GET";
     var fetchOpts = {
       method: method,
@@ -181,16 +231,15 @@
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }).then(function (data) {
+      var pendingAfter = 0;
       if (hasQueue) {
-        writeStorageJson(self.syncQueueKey, {
-          add: [], remove: [],
-          ignoreAdd: [], ignoreRemove: [],
-          notRareAdd: [], notRareRemove: [],
-        });
+        var sub = subtractSyncedQueue(self._readSyncQueue(), queue);
+        self._writeStore(self.syncQueueKey, sub.queue);
+        pendingAfter = sub.remaining;
       }
       var changed = false;
-      // On initial GET, preserve any local-only words by queueing them upward
-      // instead of letting an empty/older server wipe local entries.
+      // On first-ever GET before this client has synced, union local-only words
+      // upward once so pre-sync offline entries are not wiped.
       if (localSeed && data && typeof data === "object") {
         var prevWordsSize = self.customWords.size;
         var prevIgnoredSize = self.ignoredWords.size;
@@ -214,16 +263,24 @@
           self.suggestionCache.clear();
           self.edit1Cache.clear();
         }
+        self._writeStore(self.syncSeededKey, true);
         if (missingWords.length || missingIgnored.length || missingNotRare.length) {
-          writeStorageJson(self.syncQueueKey, {
-            add: missingWords, remove: [],
-            ignoreAdd: missingIgnored, ignoreRemove: [],
-            notRareAdd: missingNotRare, notRareRemove: [],
-          });
+          var liveQ = self._readSyncQueue();
+          missingWords.forEach(function (w) { if (liveQ.add.indexOf(w) === -1) liveQ.add.push(w); });
+          missingIgnored.forEach(function (w) { if (liveQ.ignoreAdd.indexOf(w) === -1) liveQ.ignoreAdd.push(w); });
+          missingNotRare.forEach(function (w) { if (liveQ.notRareAdd.indexOf(w) === -1) liveQ.notRareAdd.push(w); });
+          self._writeStore(self.syncQueueKey, liveQ);
           self._syncInFlight = null;
           return self.syncRemote();
         }
       } else {
+        self._writeStore(self.syncSeededKey, true);
+        if (pendingAfter > 0) {
+          // Local mutations arrived while POST was in flight; flush them before
+          // overwriting local sets with the pre-mutation server snapshot.
+          self._syncInFlight = null;
+          return self.syncRemote();
+        }
         changed = self._applyRemoteState(data);
       }
       if (self.remote && typeof self.remote.onSync === "function") {
@@ -244,8 +301,18 @@
     this.ignoredRepeats.add(repeatKey(value));
   };
 
+  Checker.prototype.isNotRare = function (norm) {
+    return this.notRareWords.has(pluralKey(norm));
+  };
+
+  Checker.prototype.isRepeatExempt = function (norm) {
+    var key = pluralKey(norm);
+    return this.repeatExemptWords.has(key) || this.notRareWords.has(key);
+  };
+
+  // Returns the truthful corpus/morphological frequency rank without inventing
+  // synthetic ranks for user exemptions (callers check isNotRare explicitly).
   Checker.prototype.rankOf = function (norm) {
-    if (this.notRareWords.has(pluralKey(norm))) return 1;
     if (!this.freqRank) return null;
     var r = this.freqRank.get(norm);
     if (r === undefined) r = this.freqRank.get(pluralKey(norm));
@@ -268,14 +335,19 @@
   };
 
   Checker.prototype.loadNotRareWords = function () {
-    var stored = readStorageJson(this.notRareStorageKey, []);
+    var stored = this._readStore(this.notRareStorageKey, []);
     var self = this;
     this.notRareWords = new Set();
-    if (Array.isArray(stored)) stored.forEach(function (w) { self.notRareWords.add(String(w)); });
+    if (Array.isArray(stored)) {
+      stored.forEach(function (w) {
+        var key = pluralKey(normWord(String(w)));
+        if (key) self.notRareWords.add(key);
+      });
+    }
   };
 
   Checker.prototype.saveNotRareWords = function () {
-    writeStorageJson(this.notRareStorageKey, Array.from(this.notRareWords).sort());
+    this._writeStore(this.notRareStorageKey, Array.from(this.notRareWords).sort());
   };
 
   Checker.prototype.markNotRare = function (word) {
@@ -297,13 +369,178 @@
     return Array.from(this.notRareWords).sort();
   };
 
+  Checker.prototype.loadRepeatExemptWords = function () {
+    var stored = this._readStore(this.repeatExemptStorageKey, []);
+    var self = this;
+    this.repeatExemptWords = new Set();
+    if (Array.isArray(stored)) {
+      stored.forEach(function (w) {
+        var key = pluralKey(normWord(String(w)));
+        if (key) self.repeatExemptWords.add(key);
+      });
+    }
+  };
+
+  Checker.prototype.saveRepeatExemptWords = function () {
+    this._writeStore(this.repeatExemptStorageKey, Array.from(this.repeatExemptWords).sort());
+  };
+
+  Checker.prototype.markRepeatExempt = function (word) {
+    var key = pluralKey(normWord(String(word)));
+    if (!key) return;
+    this.repeatExemptWords.add(key);
+    this.saveRepeatExemptWords();
+  };
+
+  Checker.prototype.unmarkRepeatExempt = function (word) {
+    var key = pluralKey(normWord(String(word)));
+    this.repeatExemptWords.delete(key);
+    this.saveRepeatExemptWords();
+  };
+
+  Checker.prototype.listRepeatExemptWords = function () {
+    return Array.from(this.repeatExemptWords).sort();
+  };
+
+  // ---------- cognitive personal misspellings (shared across media) ----------
+
+  Checker.prototype.loadPersonalTypos = function () {
+    var stored = this._readStore(this.personalTyposStorageKey, {});
+    this.personalTypos = {};
+    if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+      Object.keys(stored).forEach(function (k) {
+        var lk = spellingKey(k);
+        var val = String(stored[k] || "").trim();
+        if (lk && val && lk !== spellingKey(val)) this.personalTypos[lk] = val;
+      }, this);
+    }
+  };
+
+  Checker.prototype.savePersonalTypos = function () {
+    this._writeStore(this.personalTyposStorageKey, this.personalTypos);
+  };
+
+  Checker.prototype.setPersonalTypo = function (wrong, right) {
+    var lk = spellingKey(String(wrong || ""));
+    var rv = String(right || "").trim();
+    if (!lk || !rv || lk === spellingKey(rv)) return false;
+    this.personalTypos[lk] = rv;
+    this.suggestionCache.clear();
+    this.edit1Cache.clear();
+    this.savePersonalTypos();
+    return true;
+  };
+
+  Checker.prototype.removePersonalTypo = function (wrong) {
+    var lk = spellingKey(String(wrong || ""));
+    if (!Object.prototype.hasOwnProperty.call(this.personalTypos, lk)) return false;
+    delete this.personalTypos[lk];
+    this.suggestionCache.clear();
+    this.edit1Cache.clear();
+    this.savePersonalTypos();
+    return true;
+  };
+
+  Checker.prototype.listPersonalTypos = function () {
+    return Object.assign({}, this.personalTypos);
+  };
+
+  Checker.prototype._lookupAutofix = function (lower) {
+    if (Object.prototype.hasOwnProperty.call(this.personalTypos, lower)) {
+      return { to: this.personalTypos[lower], source: "personal_typo" };
+    }
+    if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) {
+      return { to: this.autofixMap[lower], source: "common_typo" };
+    }
+    return null;
+  };
+
+  // ---------- personal snippets (explicit opt-in expansion, never leaked to page DOM or telemetry) ----------
+
+  Checker.prototype.loadSnippets = function () {
+    var stored = this._readStore(this.snippetsStorageKey, []);
+    this.snippets = [];
+    if (Array.isArray(stored)) {
+      stored.forEach(function (entry) {
+        if (!entry || typeof entry !== "object") return;
+        var trigger = String(entry.trigger || "").trim();
+        var expansion = String(entry.expansion || "");
+        if (!trigger || !expansion) return;
+        this.snippets.push({
+          trigger: trigger,
+          triggerKey: spellingKey(trigger),
+          expansion: expansion,
+          isPrivate: entry.isPrivate !== false,
+        });
+      }, this);
+    }
+  };
+
+  Checker.prototype.saveSnippets = function () {
+    this._writeStore(this.snippetsStorageKey, this.snippets.map(function (s) {
+      return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
+    }));
+  };
+
+  Checker.prototype.setSnippet = function (trigger, expansion, opts) {
+    var cleanTrigger = String(trigger || "").trim();
+    var cleanExp = String(expansion || "");
+    if (!cleanTrigger || !cleanExp) return false;
+    var key = spellingKey(cleanTrigger);
+    var isPrivate = !(opts && opts.isPrivate === false);
+    this.snippets = this.snippets.filter(function (s) { return s.triggerKey !== key; });
+    this.snippets.push({
+      trigger: cleanTrigger,
+      triggerKey: key,
+      expansion: cleanExp,
+      isPrivate: isPrivate,
+    });
+    this.saveSnippets();
+    return true;
+  };
+
+  Checker.prototype.removeSnippet = function (trigger) {
+    var key = spellingKey(String(trigger || "").trim());
+    var before = this.snippets.length;
+    this.snippets = this.snippets.filter(function (s) { return s.triggerKey !== key; });
+    if (this.snippets.length !== before) {
+      this.saveSnippets();
+      return true;
+    }
+    return false;
+  };
+
+  Checker.prototype.listSnippets = function () {
+    return this.snippets.map(function (s) {
+      return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
+    });
+  };
+
+  // Explicit prefix matching for trusted UI chrome only (never auto-inserted
+  // silently and never written into telemetry or host-page DOM attributes).
+  Checker.prototype.matchSnippets = function (prefix, opts) {
+    var key = spellingKey(String(prefix || "").trim());
+    if (!key) return [];
+    var allowPrivate = !(opts && opts.allowPrivate === false);
+    return this.snippets.filter(function (s) {
+      if (s.isPrivate && !allowPrivate) return false;
+      return s.triggerKey === key || s.triggerKey.indexOf(key) === 0;
+    }).sort(function (a, b) {
+      var ea = a.triggerKey === key ? 0 : 1;
+      var eb = b.triggerKey === key ? 0 : 1;
+      return ea - eb || a.triggerKey.length - b.triggerKey.length || a.triggerKey.localeCompare(b.triggerKey);
+    }).map(function (s) {
+      return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
+    });
+  };
+
   Checker.prototype.loadIgnoredWords = function () {
-    var stored = readStorageJson(this.ignoreStorageKey, []);
-    this.ignoredWords = new Set(Array.isArray(stored) ? stored.map(spellingKey) : []);
+    var stored = this._readStore(this.ignoreStorageKey, []);
+    this.ignoredWords = new Set(Array.isArray(stored) ? stored.map(spellingKey).filter(Boolean) : []);
   };
 
   Checker.prototype.saveIgnoredWords = function () {
-    writeStorageJson(this.ignoreStorageKey, Array.from(this.ignoredWords).sort());
+    this._writeStore(this.ignoreStorageKey, Array.from(this.ignoredWords).sort());
   };
 
   Checker.prototype.ignoreWord = function (word) {
@@ -332,7 +569,7 @@
         q.ignoreAdd = q.ignoreAdd.filter(function (x) { return x !== w; });
         if (q.ignoreRemove.indexOf(w) === -1) q.ignoreRemove.push(w);
       });
-      writeStorageJson(this.syncQueueKey, q);
+      this._writeStore(this.syncQueueKey, q);
       this.syncRemote();
     }
   };
@@ -342,12 +579,12 @@
   };
 
   Checker.prototype.loadCustomDict = function () {
-    var stored = readStorageJson(this.storageKey, []);
-    this.customWords = new Set(Array.isArray(stored) ? stored.map(spellingKey) : []);
+    var stored = this._readStore(this.storageKey, []);
+    this.customWords = new Set(Array.isArray(stored) ? stored.map(spellingKey).filter(Boolean) : []);
   };
 
   Checker.prototype.saveCustomDict = function () {
-    writeStorageJson(this.storageKey, Array.from(this.customWords).sort());
+    this._writeStore(this.storageKey, Array.from(this.customWords).sort());
   };
 
   Checker.prototype.addCustomWord = function (word) {
@@ -375,17 +612,29 @@
 
   Checker.prototype.importWords = function (words) {
     var self = this;
-    var added = 0;
+    var addedWords = [];
     (words || []).forEach(function (w) {
       var lower = spellingKey(String(w));
-      if (lower && !self.customWords.has(lower)) { self.customWords.add(lower); added++; }
+      if (lower && !self.customWords.has(lower)) {
+        self.customWords.add(lower);
+        addedWords.push(lower);
+      }
     });
-    if (added) {
+    if (addedWords.length) {
       this.suggestionCache.clear();
       this.edit1Cache.clear();
       this.saveCustomDict();
+      if (this.remote) {
+        var q = this._readSyncQueue();
+        addedWords.forEach(function (w) {
+          q.remove = q.remove.filter(function (x) { return x !== w; });
+          if (q.add.indexOf(w) === -1) q.add.push(w);
+        });
+        this._writeStore(this.syncQueueKey, q);
+        this.syncRemote();
+      }
     }
-    return added;
+    return addedWords.length;
   };
 
   // ---------- exclusion zones and checker resolution ----------
@@ -534,6 +783,9 @@
   };
 
   Checker.prototype._dictHas = function (word, dicts) {
+    if (MODERN_SUPPLEMENT_LOWER.has(word) || MODERN_SUPPLEMENT_CASED_EXACT.has(word)) {
+      return true;
+    }
     for (var i = 0; i < dicts.length; i++) {
       if (dicts[i].check(word)) return true;
     }
@@ -573,12 +825,16 @@
     if (word.length <= 1 || /[\p{N}_]/u.test(word)) return "ok";
     var lower = spellingKey(word);
     if (this.customWords.has(lower) || this.extraWords.has(lower)) return "ok";
+    if (Object.prototype.hasOwnProperty.call(this.personalTypos, lower)
+      && (word === word.toLowerCase() || /^[A-Z][a-z'\u2019]+$/.test(word))) {
+      return "misspelled";
+    }
     var plain = word.normalize("NFC").replace(/\u2019/g, "'");
     if (this._dictHas(plain, dicts) || this._dictHas(lower, dicts)) return "ok";
     if (!/^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/.test(word)) return "unknown";
-    if (/^[A-Z][a-z'\u2019]+$/.test(word)
-      && Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) return "misspelled";
+    if (/^[A-Z][a-z'\u2019]+$/.test(word) && this._lookupAutofix(lower)) return "misspelled";
     if (word !== word.toLowerCase()) return "unknown";
+    if (Object.prototype.hasOwnProperty.call(MODERN_SUPPLEMENT_CASED, lower)) return "unknown";
     if (lower.length >= 3 && this._dictHas(plain.charAt(0).toUpperCase() + plain.slice(1), dicts)) return "unknown";
     return "misspelled";
   };
@@ -910,8 +1166,9 @@
         out.push(cand);
       }
 
-      if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) {
-        pushCandidate(this.autofixMap[lower]);
+      var mappedEntry = this._lookupAutofix(lower);
+      if (mappedEntry) {
+        pushCandidate(mappedEntry.to);
       }
 
       this._editDistance1Words(lower, dicts).forEach(pushCandidate);
@@ -928,8 +1185,7 @@
       var splits = this._splitCandidates(lower, dicts);
       splits.slice(0, 4).forEach(function (sp) { pushCandidate(sp.text); });
 
-      var mappedKey = Object.prototype.hasOwnProperty.call(this.autofixMap, lower)
-        ? spellingKey(this.autofixMap[lower]) : null;
+      var mappedKey = mappedEntry ? spellingKey(mappedEntry.to) : null;
 
       out.sort(function (a, b) {
         var aa = spellingKey(a), bb = spellingKey(b);
@@ -969,9 +1225,9 @@
   Checker.prototype._pickCorrection = function (word, dicts) {
     if (this._classify(word, dicts) !== "misspelled") return null;
     var lower = spellingKey(word);
-    if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) {
-      var mapped = this.autofixMap[lower];
-      return mapped ? correctionStyle(word, mapped) : null;
+    var mappedEntry = this._lookupAutofix(lower);
+    if (mappedEntry) {
+      return mappedEntry.to ? correctionStyle(word, mappedEntry.to) : null;
     }
     var raw = this._suggest(word, 32, dicts) || [];
     var singleWords = raw.filter(function (s) {
@@ -1127,14 +1383,14 @@
       var rightMiss = right.cls === "misspelled" && byStart.has(right.start);
       if (!leftMiss && !rightMiss) continue;
 
-      // Never let a shifted space override an established common typo (e.g. "to teh" -> "to the").
-      if (leftMiss && Object.prototype.hasOwnProperty.call(this.autofixMap, leftKey)) continue;
-      if (rightMiss && Object.prototype.hasOwnProperty.call(this.autofixMap, rightKey)) continue;
+      // Never let a shifted space override an established common or personal typo (e.g. "to teh" -> "to the").
+      if (leftMiss && this._lookupAutofix(leftKey)) continue;
+      if (rightMiss && this._lookupAutofix(rightKey)) continue;
 
       if (leftMiss && rightMiss) {
         var bothTo = this._pickRegionFix(left.value, right.value, dicts);
         if (bothTo) {
-          var bothFix = { start: left.start, end: right.end, to: bothTo, automatic: true };
+          var bothFix = { start: left.start, end: right.end, to: bothTo, automatic: true, source: "region_pair" };
           maybeAttach(byStart.get(left.start), bothFix);
           maybeAttach(byStart.get(right.start), bothFix);
         }
@@ -1144,7 +1400,7 @@
           var backAuto = spellingKey(left.value + " " + right.value) === "i fi"
             || isStraySingleLetter(left.value);
           maybeAttach(byStart.get(right.start), {
-            start: left.start, end: right.end, to: backTo, automatic: backAuto,
+            start: left.start, end: right.end, to: backTo, automatic: backAuto, source: "region_pair",
           });
         }
       } else if (leftMiss && !rightMiss && right.cls === "ok") {
@@ -1152,7 +1408,7 @@
         if (fwdTo) {
           var fwdAuto = isStraySingleLetter(right.value);
           maybeAttach(byStart.get(left.start), {
-            start: left.start, end: right.end, to: fwdTo, automatic: fwdAuto,
+            start: left.start, end: right.end, to: fwdTo, automatic: fwdAuto, source: "region_pair",
           });
         }
       }
@@ -1251,9 +1507,6 @@
       this._capsDeparturesFrom(text, capsObs).forEach(function (c) {
         if (!flaggedCursor(c.start, c.end)) issues.push(c);
       });
-    }
-    if (rules.origin && this.origins) {
-      this.addOriginIssues(words, issues, opts);
     }
     if (opts && typeof opts.caret === "number") {
       issues = hideTypingWord(issues, text, opts.caret);

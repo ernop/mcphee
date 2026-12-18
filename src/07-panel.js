@@ -805,10 +805,9 @@
     function render(renderMeta) {
       if (detached || !isContainerVisible()) return;
       renderMeta = renderMeta || {};
-      var allIssues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
+      var issues = self.analyze(textarea.value, Object.assign({}, analyzeOpts, {
         caret: typingCaret(textarea),
       }));
-      var issues = allIssues.filter(function (i) { return i.kind !== "origin"; });
       var scroller = panelScroller();
       var savedScroll = scroller ? scroller.scrollTop : 0;
       container.innerHTML = "";
@@ -879,16 +878,14 @@
           }
         } else if (issue.kind === "echo" || issue.kind === "obscure") {
           var rg = repeatGroups.get(issue.norm);
-          if (!rg || (issue.kind === "echo" && rg.kind === "obscure")) {
+          if (!rg) {
             rg = { kind: issue.kind, value: issue.value, count: 0, start: issue.start, distance: issue.distance, spans: [] };
             repeatGroups.set(issue.norm, rg);
           }
           rg.spans.push([issue.start, issue.end]);
-          if (issue.kind === rg.kind) {
-            rg.count++;
-            if (issue.distance !== undefined) {
-              rg.distance = rg.distance === undefined ? issue.distance : Math.min(rg.distance, issue.distance);
-            }
+          rg.count++;
+          if (issue.distance !== undefined) {
+            rg.distance = rg.distance === undefined ? issue.distance : Math.min(rg.distance, issue.distance);
           }
         } else if (issue.kind === "doublespace") {
           doubleSpaces++;

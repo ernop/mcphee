@@ -10,12 +10,18 @@
   ];
 
   Checker.prototype.renderHtml = function (text, opts) {
-    var issues = this.analyze(text, Object.assign({}, opts || {}, { includeFixes: false }));
-    issues.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
+    var runOpts = Object.assign({}, opts || {}, { includeFixes: false });
+    var issues = this.analyze(text, runOpts);
+    var marks = issues.slice();
+    if (this.origins) {
+      var origins = this.originMarks(text, runOpts, issues);
+      for (var oi = 0; oi < origins.length; oi++) marks.push(origins[oi]);
+    }
+    marks.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
     var out = [];
     var last = 0;
-    for (var i = 0; i < issues.length; i++) {
-      var issue = issues[i];
+    for (var i = 0; i < marks.length; i++) {
+      var issue = marks[i];
       if (issue.start < last) continue;
       out.push(escapeHtml(text.slice(last, issue.start)));
       if (issue.kind === "doublespace") {

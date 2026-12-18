@@ -69,11 +69,13 @@ async function main() {
   H.ok(!sw.originReport(prose).suggestions.some(s => s.key === "liberty"),
     "ignoreOriginSuggestion dismisses word for the session");
 
-  // Overlay marks emit only when origin checker is enabled and never overwrite misspellings.
+  // Overlay marks live in originMarks() separately from error issues[] and never overwrite misspellings.
   const withTypo = "The teh house will commence democracy.";
-  H.ok(!sw.analyze(withTypo).some(i => i.kind === "origin"),
+  H.eq(sw.originMarks(withTypo).length, 0,
     "origin marks stay off when origin checker is disabled");
-  const withOrigin = sw.analyze(withTypo, { checkers: { origin: { enabled: true } } });
+  H.ok(!sw.analyze(withTypo, { checkers: { origin: { enabled: true } } }).some(i => i.kind === "origin"),
+    "analyze() never injects non-error origin visualization tags into error issues[]");
+  const withOrigin = sw.originMarks(withTypo, { checkers: { origin: { enabled: true } } });
   H.ok(withOrigin.some(i => i.kind === "origin" && i.value === "house" && i.originGroup === "oe"),
     "origin marks tag 'house' as Old English");
   H.ok(withOrigin.some(i => i.kind === "origin" && i.value === "commence" && i.originGroup === "fr"),
@@ -89,10 +91,10 @@ async function main() {
     "renderHtml emits both spelling marks and origin family marks");
 
   // Family filter restricts overlay marks to selected families only.
-  const frOnly = sw.analyze(withTypo, {
+  const frOnly = sw.originMarks(withTypo, {
     checkers: { origin: { enabled: true } },
     originGroups: ["fr"],
-  }).filter(i => i.kind === "origin");
+  });
   H.eq(frOnly.map(i => i.value).join(","), "commence",
     "originGroups filter restricts overlay marks to selected families");
 

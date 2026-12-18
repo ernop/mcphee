@@ -29,13 +29,9 @@
     return map;
   }
 
-  // QWERTY key coordinates (row, staggered column) for Euclidean key proximity.
+  // QWERTY key coordinates (row, staggered column) from canonical spec.
   var QWERTY_POS = (function () {
-    var rows = [
-      { keys: "qwertyuiop", offset: 0.0 },
-      { keys: "asdfghjkl", offset: 0.25 },
-      { keys: "zxcvbnm", offset: 0.75 },
-    ];
+    var rows = VITERBI_SCORING.qwertyRows;
     var pos = {};
     for (var r = 0; r < rows.length; r++) {
       var s = rows[r].keys;
@@ -62,12 +58,13 @@
   // Noisy-channel edit cost in bits for observed -> candidate (lower = more likely typo).
   function channelCost(observed, candidate) {
     if (observed === candidate) return 0;
+    var cc = VITERBI_SCORING.channelCosts;
     var a = observed, b = candidate;
     var la = a.length, lb = b.length;
-    if (Math.abs(la - lb) > 2) return 14.0;
+    if (Math.abs(la - lb) > 2) return cc.fallback;
 
     // Missing or extra apostrophe in contractions ("dont" -> "don't", "im" -> "i'm").
-    if (a.replace(/'/g, "") === b.replace(/'/g, "")) return 2.6;
+    if (a.replace(/'/g, "") === b.replace(/'/g, "")) return cc.apostrophe;
 
     var d = editDistance(a, b);
     if (d === 1) {
@@ -77,31 +74,31 @@
         // Adjacent transposition ("teh" -> "the").
         if (p + 1 < la && a.charCodeAt(p) === b.charCodeAt(p + 1)
           && a.charCodeAt(p + 1) === b.charCodeAt(p)) {
-          return 4.1;
+          return cc.transposition;
         }
         // Substitution weighted by QWERTY proximity and vowel confusion.
         var ca = a.charAt(p), cb = b.charAt(p);
         var kd = qwertyDist(ca, cb);
-        if (kd <= 1.25) return 4.5;
-        if (isVowel(ca) && isVowel(cb)) return 5.0;
-        if (kd <= 2.1) return 5.6;
-        return 6.6;
+        if (kd <= VITERBI_SCORING.nearKeyDist) return cc.nearSub;
+        if (isVowel(ca) && isVowel(cb)) return cc.vowelSub;
+        if (kd <= VITERBI_SCORING.medKeyDist) return cc.medSub;
+        return cc.farSub;
       }
       // Insertion or deletion: doubled/dropped repeated letters and fat-finger neighbors are cheaper.
       var longer = la > lb ? a : b;
       var extraCh = longer.charAt(p);
       var prevCh = p > 0 ? longer.charAt(p - 1) : "";
       var nextCh = p + 1 < longer.length ? longer.charAt(p + 1) : "";
-      if (extraCh === prevCh || extraCh === nextCh) return 4.2;
-      if (extraCh === "'") return 2.6;
-      if ((prevCh && qwertyDist(extraCh, prevCh) <= 1.25)
-        || (nextCh && qwertyDist(extraCh, nextCh) <= 1.25)) {
-        return 4.8;
+      if (extraCh === prevCh || extraCh === nextCh) return cc.doubledLetter;
+      if (extraCh === "'") return cc.apostrophe;
+      if ((prevCh && qwertyDist(extraCh, prevCh) <= VITERBI_SCORING.nearKeyDist)
+        || (nextCh && qwertyDist(extraCh, nextCh) <= VITERBI_SCORING.nearKeyDist)) {
+        return cc.nearInsDel;
       }
-      return 5.5;
+      return cc.otherInsDel;
     }
-    if (d === 2) return 9.6;
-    return 14.0;
+    if (d === 2) return cc.edit2;
+    return cc.fallback;
   }
 
   Checker.prototype._freqId = function (lower) {
@@ -115,7 +112,7 @@
 
   // Unigram surprisal in bits (higher = rarer).
   Checker.prototype._unigramBits = function (lower) {
-    if (lower === "a" || lower === "i") return 5.4;
+    if (lower === "a" || lower === "i") return VITERBI_SCORING.pronounABits;
     var r = null;
     if (this.freqRank) {
       r = this.freqRank.get(lower);
@@ -129,9 +126,11 @@
     } else if (lower.indexOf("'") !== -1 && Object.prototype.hasOwnProperty.call(CONTRACTION_FREQ_RANK, lower)) {
       r = CONTRACTION_FREQ_RANK[lower];
     }
-    if (typeof r === "number" && r > 0) return Math.log2(r + 12) + 2.4;
-    if (STOPWORDS.has(lower)) return 9.5;
-    return 19.5;
+    if (typeof r === "number" && r > 0) {
+      return Math.log2(r + VITERBI_SCORING.unigramOffset) + VITERBI_SCORING.unigramFloorBits;
+    }
+    if (STOPWORDS.has(lower)) return VITERBI_SCORING.stopwordBits;
+    return VITERBI_SCORING.oovBits;
   };
 
   // Bigram conditional cost -log2 P(word | prevWord) with Stupid Backoff.
@@ -144,7 +143,7 @@
         if (bg !== undefined) return bg;
       }
     }
-    return (prevLower ? 3.5 : 0) + this._unigramBits(lower);
+    return (prevLower ? VITERBI_SCORING.backoffPenaltyBits : 0) + this._unigramBits(lower);
   };
 
   Checker.prototype._hasBigram = function (prevLower, lower) {
@@ -160,7 +159,7 @@
     if (!this.bigrams || !this.bigrams.size) return null;
     if (!prevLower && !nextLower) return null;
     var lower = spellingKey(word);
-    if (Object.prototype.hasOwnProperty.call(this.autofixMap, lower)) return null;
+    if (this._lookupAutofix(lower)) return null;
     var raw = this._editDistance1Words(lower, dicts);
     if (raw.length < 2) return null;
 
@@ -186,7 +185,10 @@
       suggestions: cands.slice(0, 3).map(function (c) { return c.text; }),
       best: best.text,
       margin: margin,
-      confident: best.dist === 1 && ((best.hitL && best.hitR && margin >= 3.2) || (best.hit && margin >= 4.5)),
+      confident: best.dist === 1 && (
+        (best.hitL && best.hitR && margin >= VITERBI_SCORING.bothSidesMarginBits)
+        || (best.hit && margin >= VITERBI_SCORING.oneSideMarginBits)
+      ),
     };
   };
 
@@ -199,7 +201,7 @@
     var leftCtx = opts.leftContext ? spellingKey(opts.leftContext) : null;
     var rightCtx = opts.rightContext ? spellingKey(opts.rightContext) : null;
     var maxCharEdits = typeof opts.maxCharEdits === "number" ? opts.maxCharEdits : 1;
-    var beamWidth = opts.beamWidth || 12;
+    var beamWidth = opts.beamWidth || VITERBI_SCORING.beamWidth;
 
     var trimmed = rawPhrase.trim();
     if (!trimmed) return [];
@@ -225,9 +227,9 @@
     }
 
     var self = this;
-    var SPACE_INS = 4.0;
-    var SPACE_DEL = 4.1;
-    var SPACE_SHIFT = 4.3;
+    var SPACE_INS = VITERBI_SCORING.spaceInsertBits;
+    var SPACE_DEL = VITERBI_SCORING.spaceDeleteBits;
+    var SPACE_SHIFT = VITERBI_SCORING.spaceShiftBits;
 
     // Cache chunk -> [{ word, editCost, charEdits }] so beam states reuse lookups.
     var chunkCache = new Map();
@@ -423,8 +425,8 @@
       }
       for (var v = cStart; v <= cEnd; v++) visited.add(v);
 
-      // Skip clusters that are a single curated COMMON_TYPOS word (e.g. "teh").
-      if (cStart === cEnd && Object.prototype.hasOwnProperty.call(this.autofixMap, spellingKey(words[cStart].value))) {
+      // Skip clusters that are a single curated COMMON_TYPOS or personalTypo word (e.g. "teh").
+      if (cStart === cEnd && this._lookupAutofix(spellingKey(words[cStart].value))) {
         continue;
       }
 
@@ -448,7 +450,7 @@
       if (cEnd > cStart) {
         var anyAutofix = false;
         for (var a = cStart; a <= cEnd; a++) {
-          if (Object.prototype.hasOwnProperty.call(this.autofixMap, spellingKey(words[a].value))) {
+          if (this._lookupAutofix(spellingKey(words[a].value))) {
             anyAutofix = true;
             break;
           }
@@ -474,7 +476,7 @@
           var margin = hyps.length > 1 ? (hyps[1].score - best.score) : 10.0;
           var autoOk = best.charEdits === 0 && margin >= 3.0;
           var styled = stylePhraseRewrite(rawSpan, best.text);
-          var clusterFix = { start: spanStart, end: spanEnd, to: styled, automatic: autoOk, viterbi: true };
+          var clusterFix = { start: spanStart, end: spanEnd, to: styled, automatic: autoOk, source: "viterbi_phrase", viterbi: true };
           for (var ci = cStart; ci <= cEnd; ci++) {
             var iss = byStart.get(words[ci].start);
             if (!iss) continue;
@@ -505,7 +507,8 @@
               end: spanEnd,
               to: stylePhraseRewrite(pairSpan, contracted),
               automatic: true,
-              viterbi: true,
+              source: "region_pair",
+              viterbi: false,
             };
             continue;
           }
@@ -541,6 +544,7 @@
                 end: spanEnd,
                 to: stylePhraseRewrite(rawSpan, sBest.text),
                 automatic: true,
+                source: "viterbi_phrase",
                 viterbi: true,
               };
               continue;
@@ -561,6 +565,8 @@
               end: spanEnd,
               to: ctxRank.best,
               automatic: true,
+              source: "contextual_bigram",
+              viterbi: false,
             };
           }
         }

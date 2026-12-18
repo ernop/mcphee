@@ -76,6 +76,15 @@ Technical:
 - [DESIGN.md](DESIGN.md) — architecture: personalization layering,
   dictionary sync design, form gating, repetition detectors, overlay
   correctness invariants, extension design, versioning.
+- [Architecture principles](docs/ARCHITECTURE-PRINCIPLES.md) — cross-platform
+  separation of concerns (external border adapters, raw causal telemetry,
+  truthful personal knowledge, shared linguistic core vs. modality-local motor
+  models), internal honesty rule, mandatory workaround call-outs, and ban on
+  fake blurred or pulsing loading placeholders.
+- `spec/rules.json` + `spec/parity-fixtures.json` — canonical shared rules,
+  tables, profiles, trimmed modern dictionary supplement, Viterbi/contextual
+  scoring constants, and cross-platform parity fixtures consumed by both Web
+  JS (`scripts/build.js`) and Android Kotlin (`scripts/sync-hosts.sh --data-only`).
 - [CHANGELOG.md](CHANGELOG.md) — version history. Bump the version on every
   behavior change.
 - [personalize-spelling-mcphee/README.md](personalize-spelling-mcphee/README.md)
@@ -174,3 +183,20 @@ redo it:
 
 Form guards are the standing example: hard blocks, no escape hatches, no
 overrides, no lazy loading. The guard works, so we rely on it.
+
+### Internal honesty, calling out workarounds, and honest loading UI (creator directives, 2026-12-18)
+
+- **Only truth inside our own systems.** Never misclassify an internal record
+  or piggyback on another feature's pipeline to get a desired side effect. Fix
+  the step that lacks the needed behavior directly, and quarantine messy
+  external-host workarounds at the single border adapter.
+- **Call out workarounds and lies immediately.** Whenever reading code that
+  works around a missing ID, conflated type, or distorted model, name the
+  workaround explicitly and propose the straightforward natural fix instead of
+  adding another patch on top.
+- **Never show fake blurred or pulsing loading placeholders.** Do not render
+  skeleton screens, shimmering placeholder bars, or blurred fake content shapes
+  while content is loading.
+- **Avoid over-abstraction.** Centralize shared linguistic concepts and
+  personal knowledge without forcing distinct physical input modalities into
+  one artificial abstraction. See [docs/ARCHITECTURE-PRINCIPLES.md](docs/ARCHITECTURE-PRINCIPLES.md).

@@ -733,6 +733,36 @@ Linked from [AGENTS.md](../AGENTS.md).
     `obscureRepeat`; and `traditional (2 sp)` in `CAPS_STYLES` for one-click
     switching between 1-space traditional, 2-space traditional, and `lcstyle`.
 
+## 2026-12-18 — Shared cross-platform spec, canonical base dictionary, internal honesty, causal telemetry, and ban on fake loading placeholders
+
+- Creator directed:
+  - Centralize shared linguistic rules, personal vocabulary, cognitive
+    misspellings (such as repeatedly misspelling a word identically across
+    media), and explicit personal snippets across web, mobile, and future
+    desktop input methods, while keeping modality-specific motor behavior
+    (mobile touch/glide physics versus desktop keyboard typing mechanics)
+    separate and avoiding over-abstraction.
+  - Keep native JS on web and native Kotlin on Android for now, backed by one
+    canonical shared rules specification (`spec/rules.json`) synced separately
+    from web runtime bundles (`sync-hosts.sh --data-only`) and verified by one
+    cross-platform parity fixture suite (`spec/parity-fixtures.json`).
+  - Use `en_US_2026` plus a trimmed shared supplement of genuinely missing
+    everyday words and properly cased technology/brand terms as the canonical
+    base dictionary across platforms, leaving legacy `en_US` optional only when
+    explicitly enabled.
+  - Enforce strict internal honesty across all controlled components: never
+    misclassify an internal entity to piggyback on another pipeline, quarantine
+    external host workarounds at the border, and call out workarounds or lies
+    immediately with a proposed natural fix whenever encountered.
+  - Never use fake blurred or pulsing skeleton loading placeholders in any UI.
+  - Separate raw causal diagnostic telemetry (with `operation_id` and
+    `target_operation_id` linking corrections to reverts, full keystroke
+    timings, and UI click/outcome logs) from aggregated personal knowledge, and
+    never leak private personal snippets into web form listeners or telemetry.
+  - Leave cross-device hub transport architecture open for future design while
+    building clean local personal-knowledge stores and versioned client sync
+    semantics now.
+
 ## Earlier standing decisions (recorded 2026-08-02)
 
 - **Double spaces**: exactly two spaces after sentence-ending punctuation
