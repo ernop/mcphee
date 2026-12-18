@@ -1,5 +1,9 @@
 # McPhee changelog
 
+## Extension 0.5.0 — 2026-12-18
+
+Bundle McPhee 3.16.0 (`en-origins.txt`, lazy-loaded `en-thesaurus.txt`, and `README_origins.txt`), bind the `Ctrl+Space` etymology word chooser on allowed textarea and `contenteditable` fields, and add optional popup configuration (`AI`) for user-triggered contextual synonym lookups.
+
 ## 3.16.0 — 2026-12-18
 
 Upgrade the offline etymology compiler and add an on-demand, inflection-preserving, origin-grouped word chooser (`Ctrl+Space` on Web and Origins tab / single-word chip on Android) with an optional user-triggered contextual AI synonym hook.
