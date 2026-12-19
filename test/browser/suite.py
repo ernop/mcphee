@@ -1127,6 +1127,179 @@ def main():
         ok(len(ext_errors) == 0, f"extension testbed raised no page errors ({ext_errors})")
         ext_browser.close()
 
+        # --- Firefox SPA load, editable-root filtering, and selector hardening ---
+        ff_ext_browser = p.firefox.launch()
+        ff_page = ff_ext_browser.new_page(viewport={"width": 1280, "height": 800})
+        ff_errors = []
+        ff_warnings = []
+        ff_dict_fetches = []
+        ff_page.on("pageerror", lambda e: ff_errors.append(str(e)))
+        ff_page.on("console", lambda m: ff_warnings.append(m.text) if m.type == "warning" else None)
+        ff_page.on("request", lambda r: ff_dict_fetches.append(r.url) if "/vendor/typo/en_US" in r.url else None)
+        ff_page.goto(f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/testbed.html")
+        ff_page.add_style_tag(url=f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/mcphee.css")
+        ff_page.add_style_tag(url=f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/page.css")
+        ff_page.evaluate(f"""() => {{
+            document.body.innerHTML = `
+              <div id="react-root">
+                <div><div><div><div><div><div id="app-shell">
+                  <div id="feed-wrap">
+                    <article><div><div><div><div><div><div><p>Readonly feed text with badwrod and mispelled slang.</p></div></div></div></div></div></div></article>
+                  </div>
+                </div></div></div></div></div></div>
+              </div>
+              <div style="height: 1600px"></div>
+            `;
+            const store = {{
+                mcphee_spelling_enabled: true,
+                mcphee_dict: [],
+                mcphee_spelling_targets: {{
+                    [location.origin]: [
+                        {{ field: '[data-testid="tweetTextarea_0"]', note: '(1) Home / X', created: 1 }},
+                        {{ field: 'div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1) > div:nth-of-type(1)', note: 'Home / X', created: 2 }},
+                    ],
+                }},
+                mcphee_spelling_ui: {{
+                    [location.origin]: {{ mode: 'drawer', collapsed: {{}} }},
+                }},
+            }};
+            const changeListeners = [];
+            const msgListeners = [];
+            window.__ffSendMsg = (msg) => {{
+                let resp = null;
+                msgListeners.forEach(fn => fn(msg, {{}}, (r) => {{ resp = r; }}));
+                return resp;
+            }};
+            window.browser = {{
+                runtime: {{
+                    getURL: (p) => `http://127.0.0.1:{PORT}/personalize-spelling-mcphee/${{p}}`,
+                    onMessage: {{ addListener: (fn) => msgListeners.push(fn) }},
+                }},
+                storage: {{
+                    local: {{
+                        get: (keys) => {{
+                            const out = {{}};
+                            const list = Array.isArray(keys) ? keys : (typeof keys === 'string' ? [keys] : Object.keys(store));
+                            list.forEach(k => {{ if (k in store) out[k] = JSON.parse(JSON.stringify(store[k])); }});
+                            return Promise.resolve(out);
+                        }},
+                        set: (obj) => {{
+                            const changes = {{}};
+                            Object.keys(obj).forEach(k => {{
+                                const oldVal = store[k];
+                                store[k] = JSON.parse(JSON.stringify(obj[k]));
+                                changes[k] = {{ oldValue: oldVal, newValue: store[k] }};
+                            }});
+                            changeListeners.forEach(fn => fn(changes, 'local'));
+                            return Promise.resolve();
+                        }},
+                    }},
+                    onChanged: {{ addListener: (fn) => changeListeners.push(fn) }},
+                }},
+            }};
+            window.__ffStore = store;
+        }}""")
+        for script_path in (
+            "personalize-spelling-mcphee/vendor/typo/typo.min.js",
+            "personalize-spelling-mcphee/mcphee.js",
+            "personalize-spelling-mcphee/editable.js",
+            "personalize-spelling-mcphee/content.js",
+        ):
+            ff_page.add_script_tag(url=f"http://127.0.0.1:{PORT}/{script_path}")
+        ff_page.wait_for_timeout(700)
+
+        readonly_state = ff_page.evaluate("""() => ({
+            adapted: Array.from(document.querySelectorAll('*')).filter(e => e.__mcpheeAdapted).length,
+            toggles: document.querySelectorAll('.mcphee-ext-toggle').length,
+            docks: document.querySelectorAll('.mcphee-ext-dock').length,
+            boxes: document.querySelectorAll('.mcphee-ce-box').length,
+        })""")
+        ok(len(ff_dict_fetches) == 0,
+           f"Firefox extension skips dictionary fetch when no allowed editable exists ({ff_dict_fetches})")
+        ok(readonly_state == {"adapted": 0, "toggles": 0, "docks": 0, "boxes": 0},
+           f"Firefox extension ignores non-editable structural div matches ({readonly_state})")
+
+        # Dynamically mount an x.com-shaped composer inside nested first-child divs
+        ff_page.evaluate("""() => {
+            const shell = document.getElementById('app-shell');
+            const host = document.createElement('div');
+            host.innerHTML = '<div><div><div><div><div><div id="composer-1" data-testid="tweetTextarea_0" contenteditable="true" role="textbox" style="min-height:40px;width:400px"><div data-contents="true"><div data-block="true"><span>This has a badwrod inside.</span></div></div></div></div></div></div></div></div>';
+            shell.insertBefore(host, shell.firstChild);
+        }""")
+        ff_page.wait_for_selector(".mcphee-ce-box-misspelled", timeout=15000)
+        ff_page.wait_for_timeout(400)
+
+        mounted_state = ff_page.evaluate("""() => {
+            const adapted = Array.from(document.querySelectorAll('*')).filter(e => e.__mcpheeAdapted);
+            return {
+                adaptedIds: adapted.map(e => e.id),
+                toggles: document.querySelectorAll('.mcphee-ext-toggle').length,
+                docks: document.querySelectorAll('.mcphee-ext-dock').length,
+                boxes: document.querySelectorAll('.mcphee-ce-box-misspelled').length,
+            };
+        }""")
+        ok(len(ff_dict_fetches) >= 1, "Firefox extension loads dictionaries once an allowed composer enters the DOM")
+        ok(mounted_state["adaptedIds"] == ["composer-1"] and mounted_state["toggles"] == 1 and mounted_state["docks"] == 1 and mounted_state["boxes"] >= 1,
+           f"Firefox extension mounts once on editable root only without duplicate mounts ({mounted_state})")
+
+        # Hiding and re-showing the composer must not trigger false integrity warnings
+        ff_page.evaluate("""() => {
+            document.getElementById('composer-1').style.display = 'none';
+            window.scrollTo(0, 100);
+        }""")
+        ff_page.wait_for_timeout(300)
+        ff_page.evaluate("""() => {
+            document.getElementById('composer-1').style.display = 'block';
+            window.scrollTo(0, 0);
+        }""")
+        ff_page.wait_for_timeout(400)
+        reappeared_boxes = ff_page.evaluate("document.querySelectorAll('.mcphee-ce-box-misspelled').length")
+        ok(reappeared_boxes >= 1 and len(ff_warnings) == 0,
+           f"hidden composer restores highlights cleanly without integrity warnings (boxes={reappeared_boxes}, warnings={ff_warnings})")
+
+        # Teaching a second identical composer (no static id, like x.com reply modal)
+        # keeps [data-testid="tweetTextarea_0"] instead of degrading to a structural div chain.
+        ff_page.evaluate("""() => {
+            const modal = document.createElement('div');
+            modal.setAttribute('role', 'dialog');
+            modal.innerHTML = '<div><div><div><div><div><div data-fixture="composer-2" data-testid="tweetTextarea_0" contenteditable="true" role="textbox" style="min-height:40px;width:400px"><span id="composer-2-inner">Reply box</span></div></div></div></div></div></div>';
+            document.body.appendChild(modal);
+            window.__ffSendMsg({ type: 'mcphee-spelling-teach' });
+        }""")
+        ff_page.locator("#composer-2-inner").click()
+        ff_page.wait_for_timeout(300)
+        targets_after_dup = ff_page.evaluate("window.__ffStore.mcphee_spelling_targets[location.origin].map(t => t.field)")
+        ok(len(targets_after_dup) == 2,
+           f"teaching a second duplicate tweetTextarea_0 deduplicates to semantic selector ({targets_after_dup})")
+
+        # Teaching an anonymous contenteditable div yields an anchored selector qualified with [contenteditable]
+        ff_page.evaluate("""() => {
+            const wrap = document.createElement('div');
+            wrap.id = 'anon-wrap';
+            wrap.innerHTML = '<div><div><div contenteditable="true" style="min-height:40px;width:300px"><span id="anon-inner">Anon box</span></div></div></div>';
+            document.body.appendChild(wrap);
+            window.__ffSendMsg({ type: 'mcphee-spelling-teach' });
+        }""")
+        ff_page.locator("#anon-inner").click()
+        ff_page.wait_for_timeout(300)
+        anon_check = ff_page.evaluate("""() => {
+            const list = window.__ffStore.mcphee_spelling_targets[location.origin];
+            const sel = list[list.length - 1].field;
+            const matches = Array.from(document.querySelectorAll(sel));
+            return {
+                selector: sel,
+                matchCount: matches.length,
+                allEditableRoots: matches.length > 0 && matches.every(el => window.McPheeEditable.isEditableRoot(el)),
+            };
+        }""")
+        ok(anon_check["selector"].startswith("#anon-wrap")
+           and "[contenteditable=" in anon_check["selector"]
+           and anon_check["matchCount"] == 1
+           and anon_check["allEditableRoots"],
+           f"anonymous structural selector is anchored and editable-qualified ({anon_check})")
+        ok(len(ff_errors) == 0, f"Firefox SPA extension test raised no page errors ({ff_errors})")
+        ff_ext_browser.close()
+
         for engine in ("chromium", "firefox"):
             measurement_checks(p, engine)
     httpd.shutdown()

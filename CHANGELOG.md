@@ -1,5 +1,13 @@
 # McPhee changelog
 
+## Extension 0.5.1 — 2026-12-19
+
+Prevent the Firefox add-on from mounting on non-editable page containers or loading dictionaries before an allowed form appears on SPA sites such as `x.com`.
+
+- **Editable-root target filtering and deduplication (`personalize-spelling-mcphee/editable.js`, `personalize-spelling-mcphee/content.js`):** Added `McPheeEditable.isEditableRoot()` and filtered `queryBestField()`, `resolveGuardedField()`, and `Ctrl/Cmd+Enter` submit-guard lookup through it so drifted or generic structural selectors (such as `div:nth-of-type(1) > ...`) never attach to non-editable React layout wrappers or inner `contenteditable` child blocks. Deduplicated mounted DOM elements across overlapping target rules so one composer never mounts duplicate overlays or drawers.
+- **Resilient semantic and anchored selector generation (`personalize-spelling-mcphee/content.js`):** Kept semantic selectors (`data-testid`, `name`, `aria-label`, `placeholder`) when multiple identical widgets exist simultaneously on a page (such as a timeline composer and reply modal) instead of falling through to unanchored `div:nth-of-type(1)` chains, and qualified structural fallback paths with an anchor (`#id`, `[data-testid]`, or `body`) plus an explicit `[contenteditable]` / `[role="textbox"]` leaf discriminator.
+- **Deferred SPA startup and scroll/DOM observer hygiene (`personalize-spelling-mcphee/content.js`, `personalize-spelling-mcphee/editable.js`):** Delayed dictionary loading until a matching editable root or guarded submit button is present in the DOM, excluded McPhee's own UI and edits inside already-mounted fields from `watchDom()`'s `MutationObserver` (disconnecting it when disabled or when no targets exist), throttled `positionAll()` with `requestAnimationFrame` and passive scroll listeners, deferred duplicate initial range-overlay redraws until `attachPanel()` applies rules, skipped offscreen/empty scroll repaints without triggering false integrity failures, and skipped background-tab polling.
+
 ## Extension 0.5.0 — 2026-12-18
 
 Bundle McPhee 3.16.0 (`en-origins.txt`, lazy-loaded `en-thesaurus.txt`, and `README_origins.txt`), bind the `Ctrl+Space` etymology word chooser on allowed textarea and `contenteditable` fields, and add optional popup configuration (`AI`) for user-triggered contextual synonym lookups.

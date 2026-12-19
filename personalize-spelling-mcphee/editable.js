@@ -171,10 +171,24 @@
   function isEditable(el) {
     if (!el || el.nodeType !== 1) return false;
     if (isTextareaLike(el)) return el.type !== "password";
-    if (el.isContentEditable) return true;
     var ce = el.getAttribute("contenteditable");
+    if (ce === "false") return false;
+    if (el.isContentEditable) return true;
     if (ce === "true" || ce === "" || ce === "plaintext-only") return true;
     if (el.getAttribute("role") === "textbox") return true;
+    return false;
+  }
+
+  // Matches only the root editable element (never a plain container div, and
+  // never an inner child block that merely inherits contenteditable).
+  function isEditableRoot(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (isTextareaLike(el)) return el.type !== "password";
+    var ce = el.getAttribute("contenteditable");
+    if (ce === "false") return false;
+    if (ce === "true" || ce === "" || ce === "plaintext-only") return true;
+    if (el.getAttribute("role") === "textbox") return true;
+    if (el.isContentEditable && (!el.parentElement || !el.parentElement.isContentEditable)) return true;
     return false;
   }
 
@@ -251,6 +265,14 @@
       checkers: opts && opts.checkers,
       originGroups: opts && opts.originGroups,
     };
+    function rulesSignature(o) {
+      return JSON.stringify({
+        p: o.profile || null,
+        r: o.rules || null,
+        c: o.checkers || null,
+        g: o.originGroups || null,
+      });
+    }
     var layer = document.createElement("div");
     layer.className = "mcphee-ce-layer";
     layer.setAttribute("aria-hidden", "true");
@@ -258,11 +280,13 @@
 
     var enabled = true;
     var integrityFailed = false;
+    var paintDeferred = false;
     var boxes = [];
     var hoveredStarts = new Set();
     var lastText = null;
     var lastCaretKey = null;
     var lastIssues = [];
+    var lastRulesSig = rulesSignature(renderOpts);
     var rafId = 0;
 
     function clearLayer() {
@@ -275,7 +299,7 @@
     }
 
     function show() {
-      layer.style.visibility = enabled && !integrityFailed ? "visible" : "hidden";
+      layer.style.visibility = enabled && !integrityFailed && !paintDeferred ? "visible" : "hidden";
     }
 
     function issueClass(issue) {
@@ -286,9 +310,16 @@
 
     function paintIssues(text, issues) {
       clearLayer();
+      if (!issues.length) {
+        integrityFailed = false;
+        paintDeferred = false;
+        show();
+        return;
+      }
       var fieldRect = el.getBoundingClientRect();
-      if (fieldRect.width < 2 || fieldRect.height < 2) {
-        integrityFailed = true;
+      var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+      if (fieldRect.width < 2 || fieldRect.height < 2 || fieldRect.bottom < 0 || (vh > 0 && fieldRect.top > vh)) {
+        paintDeferred = true;
         hide();
         return;
       }
@@ -332,11 +363,13 @@
           console.warn("personalized-spelling: contenteditable highlight mapping failed; hiding highlights rather than showing them misaligned.");
         }
         integrityFailed = true;
+        paintDeferred = false;
         clearLayer();
         hide();
         return;
       }
       integrityFailed = false;
+      paintDeferred = false;
       show();
     }
 
@@ -369,6 +402,7 @@
         }
       } catch (err) {
         integrityFailed = true;
+        paintDeferred = false;
         clearLayer();
         hide();
         return;
@@ -383,6 +417,7 @@
     // full Hunspell/phrase/caps analysis.
     function scheduleReposition() {
       if (!enabled || !el.isConnected || rafId) return;
+      if (!lastIssues.length && !boxes.length && !paintDeferred && !integrityFailed) return;
       rafId = requestAnimationFrame(function () {
         rafId = 0;
         if (!enabled || !el.isConnected) return;
@@ -402,12 +437,14 @@
     }
 
     el.addEventListener("input", onInput);
-    el.addEventListener("scroll", scheduleReposition, true);
-    window.addEventListener("scroll", scheduleReposition, true);
-    window.addEventListener("resize", scheduleReposition);
+    el.addEventListener("scroll", scheduleReposition, { capture: true, passive: true });
+    window.addEventListener("scroll", scheduleReposition, { capture: true, passive: true });
+    window.addEventListener("resize", scheduleReposition, { passive: true });
     var resizeObserver = new ResizeObserver(scheduleReposition);
     resizeObserver.observe(el);
-    var pollTimer = setInterval(function () { refresh(false); }, 700);
+    var pollTimer = setInterval(function () {
+      if (!document.hidden) refresh(false);
+    }, 700);
     document.addEventListener("selectionchange", onSelectionChange);
 
     var unbindControlTap = global.McPhee && global.McPhee.bindControlTap
@@ -432,7 +469,7 @@
         })
       : function () {};
 
-    refresh(true);
+    if (!(opts && opts.deferInitialRefresh)) refresh(true);
 
     return {
       refresh: refresh,
@@ -483,7 +520,10 @@
         if (o.rules !== undefined) renderOpts.rules = o.rules;
         if (o.checkers !== undefined) renderOpts.checkers = o.checkers;
         if (o.originGroups !== undefined) renderOpts.originGroups = o.originGroups;
-        refresh(true);
+        var nextSig = rulesSignature(renderOpts);
+        var changed = nextSig !== lastRulesSig;
+        lastRulesSig = nextSig;
+        if (enabled && (lastText === null || changed)) refresh(true);
       },
       setEnabled: function (on) {
         enabled = !!on;
@@ -511,6 +551,7 @@
     serialize: serialize,
     isTextareaLike: isTextareaLike,
     isEditable: isEditable,
+    isEditableRoot: isEditableRoot,
     adapt: adapt,
     unadapt: unadapt,
     attachRangeOverlay: attachRangeOverlay,

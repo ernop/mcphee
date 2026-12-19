@@ -22,8 +22,10 @@
   var mounts = [];
   var mounting = {};
   var observer = null;
+  var observerTimer = null;
   var ui = { mode: "inline", collapsed: {} };
   var posBound = false;
+  var posRaf = 0;
 
   var EDITABLE_SEL = 'textarea, input[type="text"], input[type="search"], input[type="email"], input[type="url"], input:not([type]), [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]';
   var BUTTONISH_SEL = 'button, input[type="submit"], input[type="button"], [role="button"], a';
@@ -210,20 +212,30 @@
 
   // ---------- mounts and positioning ----------
 
-  function positionAll() {
+  function positionAllNow() {
+    posRaf = 0;
     mounts.forEach(function (m) { if (m.position) m.position(); });
+  }
+
+  function positionAll() {
+    if (posRaf) return;
+    posRaf = requestAnimationFrame(positionAllNow);
   }
 
   function bindPosition() {
     if (posBound) return;
     posBound = true;
-    window.addEventListener("scroll", positionAll, true);
-    window.addEventListener("resize", positionAll);
+    window.addEventListener("scroll", positionAll, { capture: true, passive: true });
+    window.addEventListener("resize", positionAll, { passive: true });
   }
 
   function unbindPositionIfIdle() {
     if (!posBound || mounts.length) return;
     posBound = false;
+    if (posRaf) {
+      cancelAnimationFrame(posRaf);
+      posRaf = 0;
+    }
     window.removeEventListener("scroll", positionAll, true);
     window.removeEventListener("resize", positionAll);
   }
@@ -241,6 +253,13 @@
     return null;
   }
 
+  function findMountedEl(el) {
+    for (var i = 0; i < mounts.length; i++) {
+      if (mounts[i].el === el) return mounts[i];
+    }
+    return null;
+  }
+
   function isVisibleElement(el) {
     if (!el || !el.isConnected) return false;
     var r = el.getBoundingClientRect();
@@ -248,12 +267,17 @@
   }
 
   function queryBestField(selector) {
-    var list;
-    try { list = document.querySelectorAll(selector); } catch (err) { return null; }
+    var raw;
+    try { raw = document.querySelectorAll(selector); } catch (err) { return null; }
+    if (!raw.length) return null;
+    var list = [];
+    for (var i = 0; i < raw.length; i++) {
+      if (Editable.isEditableRoot(raw[i])) list.push(raw[i]);
+    }
     if (!list.length) return null;
     if (list.length === 1) return list[0];
     var active = document.activeElement;
-    for (var i = 0; i < list.length; i++) {
+    for (i = 0; i < list.length; i++) {
       if (list[i] === active || (list[i].contains && list[i].contains(active))) {
         return list[i];
       }
@@ -285,8 +309,8 @@
     var textareaLike = Editable.isTextareaLike(el);
     var field = textareaLike ? el : Editable.adapt(el);
     var controller = textareaLike
-      ? checker.attach(field, { profile: "standard" })
-      : Editable.attachRangeOverlay(field, checker, { profile: "standard" });
+      ? checker.attach(field, { profile: "standard", deferInitialRefresh: true })
+      : Editable.attachRangeOverlay(field, checker, { profile: "standard", deferInitialRefresh: true });
 
     var toggle = document.createElement("button");
     toggle.type = "button";
@@ -426,50 +450,139 @@
     mounts.push(mount);
   }
 
+  function hasActiveTargetInDom() {
+    for (var i = 0; i < targets.length; i++) {
+      var rule = targets[i];
+      if (queryBestField(rule.field)) return true;
+      if (rule.guardButton) {
+        try {
+          if (document.querySelector(rule.guardButton)) return true;
+        } catch (err) { /* ignore malformed saved selector */ }
+      }
+    }
+    return false;
+  }
+
+  function reconcileMounts() {
+    if (!enabled || !targets.length) {
+      detachAll();
+      return;
+    }
+    mounts.slice().forEach(function (m) {
+      var still = targets.some(function (t) { return t.field === m.selector; });
+      if (!still || !m.el || !m.el.isConnected) m.detach();
+    });
+    var claimed = new Set();
+    targets.forEach(function (rule) {
+      var el = queryBestField(rule.field);
+      var mounted = findMounted(rule.field);
+      if (!el || !el.isConnected || claimed.has(el)) {
+        if (mounted) mounted.detach();
+        return;
+      }
+      claimed.add(el);
+      if (mounted && mounted.el === el) return;
+      var other = findMountedEl(el);
+      if (other && other.selector !== rule.field) other.detach();
+      mountField(el, rule.field);
+    });
+    if (bannerEl && mounts.length && teach.justAllowed) {
+      teach.justAllowed = false;
+      banner("Allowed — personalized-spelling will check this form.");
+      setTimeout(removeBanner, 3000);
+    }
+  }
+
   function syncMounts() {
     if (!enabled || !targets.length) {
       detachAll();
       return;
     }
+    if (checker) {
+      reconcileMounts();
+      return;
+    }
+    if (!hasActiveTargetInDom()) {
+      detachAll();
+      return;
+    }
     ensureChecker().then(function () {
       if (!enabled) return;
-      targets.forEach(function (rule) {
-        var el = queryBestField(rule.field);
-        if (!el || !el.isConnected) {
-          var mounted = findMounted(rule.field);
-          if (mounted) mounted.detach();
-          return;
-        }
-        var mounted = findMounted(rule.field);
-        if (mounted && mounted.el === el) return;
-        mountField(el, rule.field);
-      });
-      mounts.slice().forEach(function (m) {
-        var still = targets.some(function (t) { return t.field === m.selector; });
-        if (!still) m.detach();
-      });
-      if (bannerEl && mounts.length && teach.justAllowed) {
-        teach.justAllowed = false;
-        banner("Allowed — personalized-spelling will check this form.");
-        setTimeout(removeBanner, 3000);
-      }
+      reconcileMounts();
     }).catch(function (err) {
       console.error("personalized-spelling:", err);
       banner("personalized-spelling could not start on this form.");
     });
   }
 
+  function isOwnUiNode(node) {
+    var cur = node && node.nodeType === 1 ? node : (node && node.parentElement);
+    while (cur && cur !== document.documentElement) {
+      var cls = cur.classList;
+      if (cls && (cls.contains("mcphee-ce-layer")
+        || cls.contains("mcphee-ext-dock")
+        || cls.contains("mcphee-ext-toggle")
+        || cls.contains("mcphee-teach-banner")
+        || cls.contains("mcphee-guard-toast")
+        || cls.contains("mcphee-chooser"))) {
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  }
+
+  function isInsideMountedField(node) {
+    if (!mounts.length) return false;
+    for (var i = 0; i < mounts.length; i++) {
+      var el = mounts[i].el;
+      if (el && (node === el || (el.contains && el.contains(node)))) return true;
+    }
+    return false;
+  }
+
+  function mutationMayAffectTargets(records) {
+    for (var i = 0; i < records.length; i++) {
+      var rec = records[i];
+      if (!rec.addedNodes.length && !rec.removedNodes.length) continue;
+      if (isOwnUiNode(rec.target) || isInsideMountedField(rec.target)) continue;
+      for (var j = 0; j < rec.addedNodes.length; j++) {
+        if (rec.addedNodes[j].nodeType === 1 && !isOwnUiNode(rec.addedNodes[j])) return true;
+      }
+      for (var k = 0; k < rec.removedNodes.length; k++) {
+        if (rec.removedNodes[k].nodeType === 1 && !isOwnUiNode(rec.removedNodes[k])) return true;
+      }
+    }
+    return false;
+  }
+
   function watchDom() {
-    if (observer) return;
-    var timer = null;
-    observer = new MutationObserver(function () {
-      if (timer) return;
-      timer = setTimeout(function () {
-        timer = null;
+    if (observer || !enabled || !targets.length) return;
+    observer = new MutationObserver(function (records) {
+      if (observerTimer || !targets.length || !enabled) return;
+      if (!mutationMayAffectTargets(records)) return;
+      observerTimer = setTimeout(function () {
+        observerTimer = null;
         if (targets.length && enabled) syncMounts();
       }, 250);
     });
-    observer.observe(document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+  }
+
+  function unwatchDom() {
+    if (observerTimer) {
+      clearTimeout(observerTimer);
+      observerTimer = null;
+    }
+    if (observer) {
+      observer.disconnect();
+      observer = null;
+    }
+  }
+
+  function syncDomWatcher() {
+    if (enabled && targets.length) watchDom();
+    else unwatchDom();
   }
 
   // ---------- hard-blocking submit guard (per allowed form) ----------
@@ -502,9 +615,13 @@
   // form/dialog), preferring visible non-empty boxes so a hidden timeline
   // composer can never shadow an open reply modal.
   function resolveGuardedField(selector, anchorEl) {
-    var list;
-    try { list = Array.prototype.slice.call(document.querySelectorAll(selector)); }
+    var raw;
+    try { raw = document.querySelectorAll(selector); }
     catch (err) { return null; }
+    var list = [];
+    for (var i = 0; i < raw.length; i++) {
+      if (Editable.isEditableRoot(raw[i])) list.push(raw[i]);
+    }
     if (!list.length) return null;
     if (list.length === 1) return list[0];
     var visible = list.filter(isVisibleElement);
@@ -688,7 +805,7 @@
       var target = targets[teach.targetIndex];
       if (!target) { endTeach("Cancelled."); return; }
       var button = (event.target && event.target.closest && event.target.closest(BUTTONISH_SEL)) || event.target;
-      target.guardButton = selectorFor(button);
+      target.guardButton = selectorFor(button, "guard");
       saveTargets();
       ensureChecker();
       endTeach("Submit guard saved — this button now refuses misspelled text.");
@@ -696,11 +813,11 @@
     }
 
     var field = event.target && event.target.closest && event.target.closest(EDITABLE_SEL);
-    if (!field || !Editable.isEditable(field)) {
+    if (!field || !Editable.isEditableRoot(field)) {
       banner("That doesn't look like a form input — click the box you write in (Esc cancels)");
       return;
     }
-    var selector = selectorFor(field);
+    var selector = selectorFor(field, "field");
     var already = targets.some(function (t) { return t.field === selector; });
     if (!already) {
       targets.push({
@@ -713,24 +830,87 @@
     endTeach(null);
     teach.justAllowed = true;
     banner("Allowed — loading personalized-spelling…");
-    watchDom();
+    syncDomWatcher();
     syncMounts();
   }
 
-  function selectorFor(el) {
+  function editableDiscriminator(el) {
+    var tag = el.tagName.toLowerCase();
+    if (tag === "textarea" || tag === "input") return "";
+    var ce = el.getAttribute("contenteditable");
+    if (ce === "true" || ce === "" || ce === "plaintext-only") {
+      return '[contenteditable="' + cssEscape(ce) + '"]';
+    }
+    if (el.getAttribute("role") === "textbox") return '[role="textbox"]';
+    return "[contenteditable]";
+  }
+
+  function escapeIdent(value) {
+    if (typeof CSS !== "undefined" && typeof CSS.escape === "function") {
+      return CSS.escape(String(value));
+    }
+    return cssEscape(value);
+  }
+
+  function semanticCandidates(el, isField) {
     var candidates = [];
     var tag = el.tagName.toLowerCase();
+    var disc = isField ? editableDiscriminator(el) : "";
     if (el.getAttribute("data-testid")) {
-      candidates.push('[data-testid="' + cssEscape(el.getAttribute("data-testid")) + '"]');
+      var tid = '[data-testid="' + cssEscape(el.getAttribute("data-testid")) + '"]';
+      candidates.push(tid);
+      if (disc) candidates.push(tid + disc);
     }
-    if (el.id) candidates.push("#" + cssEscape(el.id));
+    if (el.id) candidates.push("#" + escapeIdent(el.id));
     if (el.getAttribute("name")) candidates.push(tag + '[name="' + cssEscape(el.getAttribute("name")) + '"]');
-    if (el.getAttribute("aria-label")) candidates.push(tag + '[aria-label="' + cssEscape(el.getAttribute("aria-label")) + '"]');
-    if (el.getAttribute("placeholder")) candidates.push(tag + '[placeholder="' + cssEscape(el.getAttribute("placeholder")) + '"]');
+    if (el.getAttribute("aria-label")) candidates.push(tag + '[aria-label="' + cssEscape(el.getAttribute("aria-label")) + '"]' + disc);
+    if (el.getAttribute("placeholder")) candidates.push(tag + '[placeholder="' + cssEscape(el.getAttribute("placeholder")) + '"]' + disc);
+    return candidates;
+  }
+
+  function matchesOnlyEditableRoots(selector, el) {
+    try {
+      var found = document.querySelectorAll(selector);
+      if (!found.length) return false;
+      var containsEl = false;
+      for (var i = 0; i < found.length; i++) {
+        if (!Editable.isEditableRoot(found[i])) return false;
+        if (found[i] === el) containsEl = true;
+      }
+      return containsEl;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function matchesElementSet(selector, el) {
+    try {
+      var found = document.querySelectorAll(selector);
+      if (!found.length) return false;
+      for (var i = 0; i < found.length; i++) {
+        if (found[i] === el) return true;
+      }
+      return false;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function selectorFor(el, kind) {
+    var isField = kind !== "guard";
+    var candidates = semanticCandidates(el, isField);
     for (var i = 0; i < candidates.length; i++) {
       if (matchesUniquely(candidates[i], el)) return candidates[i];
     }
-    return structuralPath(el);
+    // Keep a semantic selector when multiple instances of the same widget are
+    // open simultaneously (such as timeline + reply composers) instead of
+    // degrading to a brittle structural div chain.
+    for (i = 0; i < candidates.length; i++) {
+      if (isField ? matchesOnlyEditableRoots(candidates[i], el) : matchesElementSet(candidates[i], el)) {
+        return candidates[i];
+      }
+    }
+    return structuralPath(el, isField);
   }
 
   function cssEscape(value) {
@@ -746,17 +926,45 @@
     }
   }
 
-  function structuralPath(el) {
+  function anchorSelectorFor(node) {
+    if (!node || node.nodeType !== 1) return null;
+    if (node === document.body) return "body";
+    if (node.id) {
+      var byId = "#" + escapeIdent(node.id);
+      if (matchesUniquely(byId, node)) return byId;
+    }
+    var testid = node.getAttribute("data-testid");
+    if (testid) {
+      var byTid = '[data-testid="' + cssEscape(testid) + '"]';
+      if (matchesUniquely(byTid, node)) return byTid;
+    }
+    return null;
+  }
+
+  function structuralPath(el, isField) {
     var parts = [];
     var node = el;
-    while (node && node.nodeType === 1 && parts.length < 6 && node !== document.body) {
+    var leafDisc = isField
+      ? editableDiscriminator(el)
+      : (el.getAttribute("role") === "button" && el.tagName.toLowerCase() !== "button" ? '[role="button"]' : "");
+    while (node && node.nodeType === 1) {
+      if (node !== el) {
+        var anchor = anchorSelectorFor(node);
+        if (anchor) {
+          parts.unshift(anchor);
+          break;
+        }
+      }
       var tag = node.tagName.toLowerCase();
       var index = 1;
       var sib = node;
       while ((sib = sib.previousElementSibling)) {
         if (sib.tagName === node.tagName) index++;
       }
-      parts.unshift(tag + ":nth-of-type(" + index + ")");
+      var seg = tag + ":nth-of-type(" + index + ")";
+      if (node === el && leafDisc) seg += leafDisc;
+      parts.unshift(seg);
+      if (node === document.body) break;
       node = node.parentElement;
     }
     return parts.join(" > ");
@@ -787,7 +995,7 @@
       var rule = targets[i];
       if (!rule.guardButton) continue;
       var field = event.target.closest(rule.field);
-      if (field) {
+      if (field && Editable.isEditableRoot(field)) {
         if (checkGuard(rule, event, field)) return;
       }
     }
@@ -816,6 +1024,7 @@
     } else if (message.type === "mcphee-spelling-remove") {
       targets.splice(message.index, 1);
       saveTargets().then(function () {
+        syncDomWatcher();
         syncMounts();
         sendResponse({ ok: true, targets: targets });
       });
@@ -828,11 +1037,12 @@
     if (area !== "local") return;
     if (changes.mcphee_spelling_enabled) {
       enabled = changes.mcphee_spelling_enabled.newValue !== false;
+      syncDomWatcher();
       syncMounts();
     }
     if (changes.mcphee_spelling_targets) {
       targets = (changes.mcphee_spelling_targets.newValue || {})[origin] || [];
-      if (targets.length) watchDom();
+      syncDomWatcher();
       syncMounts();
     }
     if (changes.mcphee_spelling_ui) {
@@ -889,6 +1099,6 @@
   document.addEventListener("keydown", onKeydown, true);
 
   loadState().then(function () {
-    if (targets.length) watchDom();
+    syncDomWatcher();
   });
 })();
