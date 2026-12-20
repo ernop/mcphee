@@ -1132,6 +1132,10 @@
         if (checker.remote) checker.syncRemote();
       }
     }
+    if (changes.mcphee_telemetry_url) {
+      telemetryUrl = typeof changes.mcphee_telemetry_url.newValue === "string"
+        ? changes.mcphee_telemetry_url.newValue.trim() : "";
+    }
     if (changes.mcphee_llm_config) {
       llmConfig = normalizeLlmConfig(changes.mcphee_llm_config.newValue);
       if (checker && typeof checker.setContextualSynonymsHandler === "function") {

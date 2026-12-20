@@ -218,6 +218,7 @@ api.storage.local.get([
   "mcphee_spelling_enabled",
   "mcphee_dict",
   "mcphee_remote_url",
+  "mcphee_telemetry_url",
   "mcphee_llm_config",
 ]).then(function (data) {
   document.getElementById("enabled").checked = data.mcphee_spelling_enabled !== false;
@@ -225,6 +226,7 @@ api.storage.local.get([
   document.getElementById("dict").textContent =
     "Personal dictionary: " + (data.mcphee_dict || []).length + " words (shared across sites in this browser).";
   document.getElementById("remote-url").value = data.mcphee_remote_url || "";
+  document.getElementById("telemetry-url").value = data.mcphee_telemetry_url || "";
   var llm = data.mcphee_llm_config || {};
   document.getElementById("llm-url").value = llm.endpointUrl || "";
   document.getElementById("llm-model").value = llm.model || "";
@@ -259,6 +261,11 @@ document.getElementById("ai-toggle").addEventListener("click", function () {
 document.getElementById("remote-save").addEventListener("click", function () {
   var value = document.getElementById("remote-url").value.trim();
   api.storage.local.set({ mcphee_remote_url: value });
+});
+
+document.getElementById("telemetry-save").addEventListener("click", function () {
+  var value = document.getElementById("telemetry-url").value.trim();
+  api.storage.local.set({ mcphee_telemetry_url: value });
 });
 
 document.getElementById("llm-save").addEventListener("click", function () {
