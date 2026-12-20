@@ -1,5 +1,13 @@
 # McPhee changelog
 
+## Extension 0.5.2 — 2026-12-19
+
+Add a per-site enable/disable toggle in the Firefox add-on popup and fix contenteditable detach hygiene, stale upgrade UI cleanup, target status visibility, and MV3 host-permission requests.
+
+- **Per-site toggle (`personalize-spelling-mcphee/popup.html`, `personalize-spelling-mcphee/popup.js`, `personalize-spelling-mcphee/content.js`):** Added an `Enabled on <host>` switch backed by `mcphee_spelling_disabled_origins` alongside the global `Enabled on all sites` switch (`mcphee_spelling_enabled`). Toggling a site off detaches mounts, pauses submit guards, and disconnects the DOM watcher live across open tabs on that origin without deleting allowed forms or guards; toggling back on reattaches immediately without a page reload.
+- **Contenteditable `spellcheck` restoration and orphan UI cleanup (`personalize-spelling-mcphee/editable.js`, `personalize-spelling-mcphee/content.js`):** Saved the element's original `spellcheck` attribute in `adapt()` and restored it in `unadapt()` so pausing or removing a form re-enables the browser's native spellcheck. Removed orphaned `.mcphee-ext-toggle`, `.mcphee-ext-dock`, `.mcphee-ce-layer`, `.mcphee-teach-banner`, and `.mcphee-guard-toast` direct children on `documentElement` at content-script startup so add-on upgrades do not leave stale UI behind on already-open tabs.
+- **Popup selector visibility, live match status, and MV3 permission gesture (`personalize-spelling-mcphee/popup.html`, `personalize-spelling-mcphee/popup.js`, `personalize-spelling-mcphee/content.js`):** Displayed each saved target's CSS selector together with a live `active` / `paused` / `duplicate` / `not on page` badge (plus the saved page title) so stale or broken selectors stand out immediately, and replaced the silent async `permissions.request()` call on popup open with an explicit `Grant automatic site access` button shown only when `<all_urls>` is missing.
+
 ## Extension 0.5.1 — 2026-12-19
 
 Prevent the Firefox add-on from mounting on non-editable page containers or loading dictionaries before an allowed form appears on SPA sites such as `x.com`.

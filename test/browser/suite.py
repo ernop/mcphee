@@ -1140,6 +1140,14 @@ def main():
         ff_page.add_style_tag(url=f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/mcphee.css")
         ff_page.add_style_tag(url=f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/page.css")
         ff_page.evaluate(f"""() => {{
+            // Seed orphaned extension UI from a simulated prior add-on version
+            // on documentElement so startup cleanup is exercised directly.
+            ['mcphee-ext-toggle', 'mcphee-ext-dock', 'mcphee-ce-layer'].forEach(cls => {{
+                const orphan = document.createElement('div');
+                orphan.className = cls;
+                orphan.dataset.orphan = '1';
+                document.documentElement.appendChild(orphan);
+            }});
             document.body.innerHTML = `
               <div id="react-root">
                 <div><div><div><div><div><div id="app-shell">
@@ -1213,17 +1221,19 @@ def main():
             toggles: document.querySelectorAll('.mcphee-ext-toggle').length,
             docks: document.querySelectorAll('.mcphee-ext-dock').length,
             boxes: document.querySelectorAll('.mcphee-ce-box').length,
+            orphans: document.querySelectorAll('[data-orphan="1"]').length,
+            matchedCounts: window.__ffSendMsg({ type: 'mcphee-spelling-state' }).targets.filter(t => t.matched).length,
         })""")
         ok(len(ff_dict_fetches) == 0,
            f"Firefox extension skips dictionary fetch when no allowed editable exists ({ff_dict_fetches})")
-        ok(readonly_state == {"adapted": 0, "toggles": 0, "docks": 0, "boxes": 0},
-           f"Firefox extension ignores non-editable structural div matches ({readonly_state})")
+        ok(readonly_state == {"adapted": 0, "toggles": 0, "docks": 0, "boxes": 0, "orphans": 0, "matchedCounts": 0},
+           f"Firefox extension cleans orphaned UI and ignores non-editable structural div matches ({readonly_state})")
 
         # Dynamically mount an x.com-shaped composer inside nested first-child divs
         ff_page.evaluate("""() => {
             const shell = document.getElementById('app-shell');
             const host = document.createElement('div');
-            host.innerHTML = '<div><div><div><div><div><div id="composer-1" data-testid="tweetTextarea_0" contenteditable="true" role="textbox" style="min-height:40px;width:400px"><div data-contents="true"><div data-block="true"><span>This has a badwrod inside.</span></div></div></div></div></div></div></div></div>';
+            host.innerHTML = '<div><div><div><div><div><div id="composer-1" data-testid="tweetTextarea_0" contenteditable="true" role="textbox" spellcheck="true" style="min-height:40px;width:400px"><div data-contents="true"><div data-block="true"><span>This has a badwrod inside.</span></div></div></div></div></div></div></div></div>';
             shell.insertBefore(host, shell.firstChild);
         }""")
         ff_page.wait_for_selector(".mcphee-ce-box-misspelled", timeout=15000)
@@ -1231,16 +1241,77 @@ def main():
 
         mounted_state = ff_page.evaluate("""() => {
             const adapted = Array.from(document.querySelectorAll('*')).filter(e => e.__mcpheeAdapted);
+            const c1 = document.getElementById('composer-1');
             return {
                 adaptedIds: adapted.map(e => e.id),
+                spellcheckWhileMounted: c1.spellcheck,
                 toggles: document.querySelectorAll('.mcphee-ext-toggle').length,
                 docks: document.querySelectorAll('.mcphee-ext-dock').length,
                 boxes: document.querySelectorAll('.mcphee-ce-box-misspelled').length,
+                state: window.__ffSendMsg({ type: 'mcphee-spelling-state' }),
             };
         }""")
         ok(len(ff_dict_fetches) >= 1, "Firefox extension loads dictionaries once an allowed composer enters the DOM")
-        ok(mounted_state["adaptedIds"] == ["composer-1"] and mounted_state["toggles"] == 1 and mounted_state["docks"] == 1 and mounted_state["boxes"] >= 1,
-           f"Firefox extension mounts once on editable root only without duplicate mounts ({mounted_state})")
+        ok(mounted_state["adaptedIds"] == ["composer-1"]
+           and mounted_state["spellcheckWhileMounted"] is False
+           and mounted_state["toggles"] == 1
+           and mounted_state["docks"] == 1
+           and mounted_state["boxes"] >= 1
+           and mounted_state["state"]["siteEnabled"] is True
+           and mounted_state["state"]["targets"][0]["mounted"] is True
+           and mounted_state["state"]["targets"][0]["duplicate"] is False
+           and mounted_state["state"]["targets"][1]["mounted"] is False
+           and mounted_state["state"]["targets"][1]["duplicate"] is True,
+           f"Firefox extension mounts once on editable root and flags overlapping legacy rule as duplicate ({mounted_state})")
+
+        # Per-site disable detaches live, restores contenteditable spellcheck, and preserves saved targets
+        ff_page.evaluate("""() => window.browser.storage.local.set({
+            mcphee_spelling_disabled_origins: { [location.origin]: true },
+        })""")
+        ff_page.wait_for_timeout(300)
+        paused_state = ff_page.evaluate("""() => {
+            const c1 = document.getElementById('composer-1');
+            return {
+                adapted: !!c1.__mcpheeAdapted,
+                spellcheck: c1.spellcheck,
+                spellcheckAttr: c1.getAttribute('spellcheck'),
+                toggles: document.querySelectorAll('.mcphee-ext-toggle').length,
+                docks: document.querySelectorAll('.mcphee-ext-dock').length,
+                layers: document.querySelectorAll('.mcphee-ce-layer').length,
+                state: window.__ffSendMsg({ type: 'mcphee-spelling-state' }),
+            };
+        }""")
+        ok(paused_state["adapted"] is False
+           and paused_state["spellcheck"] is True
+           and paused_state["spellcheckAttr"] == "true"
+           and paused_state["toggles"] == 0
+           and paused_state["docks"] == 0
+           and paused_state["layers"] == 0
+           and paused_state["state"]["siteEnabled"] is False
+           and paused_state["state"]["targets"][0]["matched"] is True
+           and paused_state["state"]["targets"][0]["mounted"] is False,
+           f"per-site disable detaches live, restores spellcheck, and keeps saved targets ({paused_state})")
+
+        # Re-enabling the site re-mounts immediately without a page reload
+        ff_page.evaluate("""() => window.browser.storage.local.set({
+            mcphee_spelling_disabled_origins: {},
+        })""")
+        ff_page.wait_for_selector(".mcphee-ce-box-misspelled", timeout=10000)
+        ff_page.wait_for_timeout(300)
+        resumed_state = ff_page.evaluate("""() => ({
+            spellcheck: document.getElementById('composer-1').spellcheck,
+            toggles: document.querySelectorAll('.mcphee-ext-toggle').length,
+            docks: document.querySelectorAll('.mcphee-ext-dock').length,
+            boxes: document.querySelectorAll('.mcphee-ce-box-misspelled').length,
+            state: window.__ffSendMsg({ type: 'mcphee-spelling-state' }),
+        })""")
+        ok(resumed_state["spellcheck"] is False
+           and resumed_state["toggles"] == 1
+           and resumed_state["docks"] == 1
+           and resumed_state["boxes"] >= 1
+           and resumed_state["state"]["siteEnabled"] is True
+           and resumed_state["state"]["targets"][0]["mounted"] is True,
+           f"per-site re-enable re-mounts cleanly without page reload ({resumed_state})")
 
         # Hiding and re-showing the composer must not trigger false integrity warnings
         ff_page.evaluate("""() => {
@@ -1298,6 +1369,124 @@ def main():
            and anon_check["allEditableRoots"],
            f"anonymous structural selector is anchored and editable-qualified ({anon_check})")
         ok(len(ff_errors) == 0, f"Firefox SPA extension test raised no page errors ({ff_errors})")
+
+        # --- Firefox extension popup: per-site switch, selector/status rows, and sync permission button ---
+        popup_page = ff_ext_browser.new_page(viewport={"width": 400, "height": 500})
+        popup_errors = []
+        popup_page.on("pageerror", lambda e: popup_errors.append(str(e)))
+        popup_page.add_init_script("""(() => {
+            const origin = 'https://x.com';
+            const store = {
+                mcphee_spelling_enabled: true,
+                mcphee_spelling_disabled_origins: {},
+                mcphee_dict: ['mcphee'],
+            };
+            let hasPerm = false;
+            const permRequests = [];
+            function snapshot() {
+                const enabled = store.mcphee_spelling_enabled !== false;
+                const siteEnabled = !(store.mcphee_spelling_disabled_origins || {})[origin];
+                const on = enabled && siteEnabled;
+                return {
+                    origin,
+                    enabled,
+                    siteEnabled,
+                    targets: [
+                        { field: '[data-testid="tweetTextarea_0"]', note: '(1) Home / X', matched: true, duplicate: false, mounted: on },
+                        { field: 'div:nth-of-type(1) > div:nth-of-type(1)', note: 'Home / X', matched: true, duplicate: true, mounted: false },
+                        { field: '#missing-box', note: 'Missing box', matched: false, duplicate: false, mounted: false },
+                    ],
+                };
+            }
+            window.__popupTest = { store, permRequests };
+            window.browser = {
+                tabs: {
+                    query: () => Promise.resolve([{ id: 7, url: 'https://x.com/home' }]),
+                    sendMessage: (tabId, msg) => {
+                        if (msg.type === 'mcphee-spelling-state' || msg.type === 'mcphee-spelling-reload-state') {
+                            return Promise.resolve(snapshot());
+                        }
+                        return Promise.resolve({ ok: true });
+                    },
+                },
+                runtime: {
+                    sendMessage: (msg) => Promise.resolve({ ok: true }),
+                },
+                permissions: {
+                    contains: () => Promise.resolve(hasPerm),
+                    request: (req) => {
+                        permRequests.push(req);
+                        hasPerm = true;
+                        return Promise.resolve(true);
+                    },
+                },
+                storage: {
+                    local: {
+                        get: (keys) => {
+                            const out = {};
+                            const list = Array.isArray(keys) ? keys : (typeof keys === 'string' ? [keys] : Object.keys(store));
+                            list.forEach(k => { if (k in store) out[k] = JSON.parse(JSON.stringify(store[k])); });
+                            return Promise.resolve(out);
+                        },
+                        set: (obj) => {
+                            Object.keys(obj).forEach(k => { store[k] = JSON.parse(JSON.stringify(obj[k])); });
+                            return Promise.resolve();
+                        },
+                    },
+                },
+            };
+        })();""")
+        popup_page.goto(f"http://127.0.0.1:{PORT}/personalize-spelling-mcphee/popup.html")
+        popup_page.wait_for_selector(".row", timeout=5000)
+        popup_init = popup_page.evaluate("""() => ({
+            siteLabel: document.getElementById('site-enabled-text').textContent,
+            siteChecked: document.getElementById('site-enabled').checked,
+            globalChecked: document.getElementById('enabled').checked,
+            grantVisible: !document.getElementById('grant-host').classList.contains('hidden'),
+            permRequestsBeforeClick: window.__popupTest.permRequests.length,
+            sels: Array.from(document.querySelectorAll('.row .sel')).map(e => e.textContent),
+            badges: Array.from(document.querySelectorAll('.row .badge')).map(e => e.textContent),
+        })""")
+        ok(popup_init["siteLabel"] == "Enabled on x.com"
+           and popup_init["siteChecked"] is True
+           and popup_init["globalChecked"] is True
+           and popup_init["grantVisible"] is True
+           and popup_init["permRequestsBeforeClick"] == 0
+           and popup_init["sels"] == ['[data-testid="tweetTextarea_0"]', 'div:nth-of-type(1) > div:nth-of-type(1)', '#missing-box']
+           and popup_init["badges"] == ["active", "duplicate", "not on page"],
+           f"popup renders per-site toggle, explicit selectors, status badges, and waits for click to request permission ({popup_init})")
+
+        popup_page.click("#grant-host")
+        popup_page.wait_for_timeout(150)
+        grant_after = popup_page.evaluate("""() => ({
+            grantVisible: !document.getElementById('grant-host').classList.contains('hidden'),
+            permRequests: window.__popupTest.permRequests.length,
+        })""")
+        ok(grant_after["grantVisible"] is False and grant_after["permRequests"] == 1,
+           f"clicking grant-host requests <all_urls> from a user click and hides button ({grant_after})")
+
+        popup_page.click("#site-enabled")
+        popup_page.wait_for_timeout(150)
+        popup_paused = popup_page.evaluate("""() => ({
+            disabledMap: window.__popupTest.store.mcphee_spelling_disabled_origins,
+            badges: Array.from(document.querySelectorAll('.row .badge')).map(e => e.textContent),
+            originText: document.getElementById('origin').textContent,
+        })""")
+        ok(popup_paused["disabledMap"] == {"https://x.com": True}
+           and popup_paused["badges"] == ["paused", "duplicate", "not on page"]
+           and "paused on this site" in popup_paused["originText"],
+           f"unchecking Enabled on x.com stores disabled origin and updates badge to paused ({popup_paused})")
+
+        popup_page.click("#site-enabled")
+        popup_page.wait_for_timeout(150)
+        popup_resumed = popup_page.evaluate("""() => ({
+            disabledMap: window.__popupTest.store.mcphee_spelling_disabled_origins,
+            badges: Array.from(document.querySelectorAll('.row .badge')).map(e => e.textContent),
+        })""")
+        ok(popup_resumed["disabledMap"] == {}
+           and popup_resumed["badges"] == ["active", "duplicate", "not on page"],
+           f"re-checking Enabled on x.com clears disabled origin and restores active badge ({popup_resumed})")
+        ok(len(popup_errors) == 0, f"extension popup raised no page errors ({popup_errors})")
         ff_ext_browser.close()
 
         for engine in ("chromium", "firefox"):

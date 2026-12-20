@@ -7,12 +7,23 @@
   h1 { font-size: 14px; margin: 0 0 10px; }
   button { cursor: pointer; font: 12px system-ui, sans-serif; padding: 5px 10px; border-radius: 5px; border: 1px solid #666; background: #2c3242; color: #fff; }
   button:hover { background: #3a4155; }
+  .hidden { display: none !important; }
+  #grant-host { width: 100%; border-color: #d9a13f; color: #fde68a; font-weight: 600; font-size: 12px; margin-bottom: 8px; }
   #teach { width: 100%; border-color: #4a90d9; font-weight: 600; font-size: 13px; margin-bottom: 10px; }
-  .row { display: flex; align-items: center; gap: 6px; padding: 5px 0; border-bottom: 1px solid #333a4c; }
-  .row .sel { flex: 1; min-width: 0; font-family: ui-monospace, monospace; font-size: 11px; color: #9fb4d8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row { display: flex; align-items: center; gap: 6px; padding: 6px 0; border-bottom: 1px solid #333a4c; }
+  .row-info { flex: 1; min-width: 0; }
+  .row .sel { font-family: ui-monospace, monospace; font-size: 11px; color: #9fb4d8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-meta { display: flex; align-items: center; gap: 6px; margin-top: 2px; min-width: 0; }
+  .row-note { font-size: 11px; color: #8a93a8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .badge { font-size: 10px; line-height: 1.2; padding: 1px 5px; border-radius: 3px; flex-shrink: 0; font-weight: 600; }
+  .badge-active { background: #173a2b; color: #86efac; border: 1px solid #2e6b4f; }
+  .badge-paused { background: #3b2f17; color: #fde68a; border: 1px solid #785d26; }
+  .badge-miss { background: #2b3040; color: #9aa3b8; border: 1px solid #454d63; }
   .row button { padding: 2px 7px; font-size: 11px; flex-shrink: 0; }
   .guard-on { border-color: #e5484d; color: #fff; }
-  label { display: flex; align-items: center; gap: 6px; margin: 10px 0 6px; }
+  .toggles { margin: 10px 0 6px; display: flex; flex-direction: column; gap: 4px; }
+  label.toggle-row { display: flex; align-items: center; gap: 6px; margin: 0; cursor: pointer; }
+  label.toggle-row.dim { opacity: 0.65; }
   .muted { color: #8a93a8; font-size: 12px; }
   .sync-box { margin-top: 8px; padding-top: 8px; border-top: 1px solid #333a4c; display: none; }
   .sync-box.open { display: block; }
@@ -25,10 +36,14 @@
 </head>
 <body>
   <h1>personalized-spelling</h1>
+  <button id="grant-host" type="button" class="hidden">Grant automatic site access</button>
   <button id="teach">Allow personalized-spelling on a form on this page</button>
   <div id="origin" class="muted"></div>
   <div id="targets"></div>
-  <label><input type="checkbox" id="enabled"> Enabled</label>
+  <div class="toggles">
+    <label id="site-enabled-row" class="toggle-row hidden"><input type="checkbox" id="site-enabled"> <span id="site-enabled-text">Enabled on this site</span></label>
+    <label class="toggle-row"><input type="checkbox" id="enabled"> Enabled on all sites</label>
+  </div>
   <div id="privacy" class="muted">Only forms you allow are seen or checked. Ctrl+Space opens word-origin synonyms.</div>
   <div class="footer-bar">
     <div id="dict" class="muted"></div>

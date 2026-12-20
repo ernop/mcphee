@@ -45,6 +45,11 @@ that site to a side-of-window drawer is remembered per site.
 Field text is unread until that field is allowed. Dictionary files load
 only after this origin has at least one allowed field.
 
+The popup provides **Enabled on \<host\>** to pause or resume checking on the
+current site live without losing its allowed forms or submit guards, alongside
+**Enabled on all sites**. Each allowed form row shows its CSS selector and live
+status (`active`, `paused`, `duplicate`, or `not on page`).
+
 ## Guard a submit button (optional, per allowed form)
 
 For any allowed form listed in the popup:

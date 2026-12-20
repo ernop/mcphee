@@ -15,7 +15,8 @@
   var checker = null;
   var checkerLoading = null;
   var targets = [];         // [{ field, note, created, guardButton? }]
-  var enabled = true;
+  var globalEnabled = true;
+  var siteEnabled = true;
   var remoteUrl = "";
   var telemetryUrl = "";
   var llmConfig = null;
@@ -26,6 +27,20 @@
   var ui = { mode: "inline", collapsed: {} };
   var posBound = false;
   var posRaf = 0;
+
+  function isActive() {
+    return globalEnabled && siteEnabled;
+  }
+
+  // Remove orphaned extension UI left on documentElement if Firefox upgraded
+  // or reloaded this add-on while the tab stayed open.
+  function cleanupOrphanedUi() {
+    var stale = document.documentElement.querySelectorAll(
+      ":scope > .mcphee-ext-toggle, :scope > .mcphee-ext-dock, :scope > .mcphee-ce-layer, :scope > .mcphee-teach-banner, :scope > .mcphee-guard-toast"
+    );
+    for (var i = 0; i < stale.length; i++) stale[i].remove();
+  }
+  cleanupOrphanedUi();
 
   var EDITABLE_SEL = 'textarea, input[type="text"], input[type="search"], input[type="email"], input[type="url"], input:not([type]), [contenteditable="true"], [contenteditable=""], [contenteditable="plaintext-only"], [role="textbox"]';
   var BUTTONISH_SEL = 'button, input[type="submit"], input[type="button"], [role="button"], a';
@@ -112,6 +127,7 @@
     return api.storage.local.get([
       "mcphee_spelling_targets",
       "mcphee_spelling_enabled",
+      "mcphee_spelling_disabled_origins",
       "mcphee_spelling_ui",
       "mcphee_remote_url",
       "mcphee_telemetry_url",
@@ -119,7 +135,9 @@
     ]).then(function (data) {
       var all = data.mcphee_spelling_targets || {};
       targets = all[origin] || [];
-      enabled = data.mcphee_spelling_enabled !== false;
+      globalEnabled = data.mcphee_spelling_enabled !== false;
+      var disabledOrigins = data.mcphee_spelling_disabled_origins || {};
+      siteEnabled = !disabledOrigins[origin];
       ui = normalizeUi((data.mcphee_spelling_ui || {})[origin]);
       remoteUrl = typeof data.mcphee_remote_url === "string" ? data.mcphee_remote_url.trim() : "";
       telemetryUrl = typeof data.mcphee_telemetry_url === "string" ? data.mcphee_telemetry_url.trim() : "";
@@ -127,7 +145,7 @@
       if (checker && typeof checker.setContextualSynonymsHandler === "function") {
         checker.setContextualSynonymsHandler(makeContextualSynonymsHandler());
       }
-      syncMounts();
+      return syncMounts();
     });
   }
 
@@ -243,6 +261,7 @@
   function detachAll() {
     mounts.slice().forEach(function (m) { m.detach(); });
     mounts = [];
+    removeToast();
     unbindPositionIfIdle();
   }
 
@@ -464,7 +483,7 @@
   }
 
   function reconcileMounts() {
-    if (!enabled || !targets.length) {
+    if (!isActive() || !targets.length) {
       detachAll();
       return;
     }
@@ -494,20 +513,20 @@
   }
 
   function syncMounts() {
-    if (!enabled || !targets.length) {
+    if (!isActive() || !targets.length) {
       detachAll();
-      return;
+      return Promise.resolve();
     }
     if (checker) {
       reconcileMounts();
-      return;
+      return Promise.resolve();
     }
     if (!hasActiveTargetInDom()) {
       detachAll();
-      return;
+      return Promise.resolve();
     }
-    ensureChecker().then(function () {
-      if (!enabled) return;
+    return ensureChecker().then(function () {
+      if (!isActive()) return;
       reconcileMounts();
     }).catch(function (err) {
       console.error("personalized-spelling:", err);
@@ -557,13 +576,13 @@
   }
 
   function watchDom() {
-    if (observer || !enabled || !targets.length) return;
+    if (observer || !isActive() || !targets.length) return;
     observer = new MutationObserver(function (records) {
-      if (observerTimer || !targets.length || !enabled) return;
+      if (observerTimer || !targets.length || !isActive()) return;
       if (!mutationMayAffectTargets(records)) return;
       observerTimer = setTimeout(function () {
         observerTimer = null;
-        if (targets.length && enabled) syncMounts();
+        if (targets.length && isActive()) syncMounts();
       }, 250);
     });
     observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
@@ -581,7 +600,7 @@
   }
 
   function syncDomWatcher() {
-    if (enabled && targets.length) watchDom();
+    if (isActive() && targets.length) watchDom();
     else unwatchDom();
   }
 
@@ -828,6 +847,13 @@
       saveTargets();
     }
     endTeach(null);
+    if (!isActive()) {
+      banner(!siteEnabled
+        ? "Allowed — personalized-spelling is paused on this site."
+        : "Allowed — personalized-spelling is currently disabled.");
+      setTimeout(removeBanner, 3000);
+      return;
+    }
     teach.justAllowed = true;
     banner("Allowed — loading personalized-spelling…");
     syncDomWatcher();
@@ -972,7 +998,7 @@
 
   function onClick(event) {
     if (teach.active) { onTeachClick(event); return; }
-    if (!enabled || !targets.length) return;
+    if (!isActive() || !targets.length) return;
     if (!event.target || !event.target.closest) return;
     for (var i = 0; i < targets.length; i++) {
       var rule = targets[i];
@@ -988,7 +1014,7 @@
       if (event.key === "Escape") endTeach("Cancelled.");
       return;
     }
-    if (!enabled || !targets.length) return;
+    if (!isActive() || !targets.length) return;
     if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
     if (!event.target || !event.target.closest) return;
     for (var i = 0; i < targets.length; i++) {
@@ -1003,6 +1029,35 @@
 
   // ---------- messages and storage listeners ----------
 
+  function targetStatuses() {
+    var claimed = new Set();
+    return targets.map(function (rule) {
+      var el = queryBestField(rule.field);
+      var matched = !!(el && el.isConnected);
+      var duplicate = matched && claimed.has(el);
+      if (matched) claimed.add(el);
+      var mounted = findMounted(rule.field);
+      return {
+        field: rule.field,
+        note: rule.note,
+        created: rule.created,
+        guardButton: rule.guardButton,
+        matched: matched,
+        duplicate: duplicate,
+        mounted: !!(mounted && mounted.el && mounted.el.isConnected),
+      };
+    });
+  }
+
+  function stateSnapshot() {
+    return {
+      origin: origin,
+      targets: targetStatuses(),
+      enabled: globalEnabled,
+      siteEnabled: siteEnabled,
+    };
+  }
+
   api.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     if (!message) return false;
     if (message.type === "mcphee-spelling-ping") {
@@ -1016,17 +1071,23 @@
     } else if (message.type === "mcphee-spelling-remove-guard") {
       if (targets[message.index]) delete targets[message.index].guardButton;
       saveTargets().then(function () {
-        sendResponse({ ok: true, targets: targets });
+        sendResponse(Object.assign({ ok: true }, stateSnapshot()));
       });
       return true;
     } else if (message.type === "mcphee-spelling-state") {
-      sendResponse({ origin: origin, targets: targets, enabled: enabled });
+      sendResponse(stateSnapshot());
+    } else if (message.type === "mcphee-spelling-reload-state") {
+      loadState().then(function () {
+        syncDomWatcher();
+        sendResponse(stateSnapshot());
+      });
+      return true;
     } else if (message.type === "mcphee-spelling-remove") {
       targets.splice(message.index, 1);
       saveTargets().then(function () {
         syncDomWatcher();
         syncMounts();
-        sendResponse({ ok: true, targets: targets });
+        sendResponse(Object.assign({ ok: true }, stateSnapshot()));
       });
       return true;
     }
@@ -1036,7 +1097,13 @@
   api.storage.onChanged.addListener(function (changes, area) {
     if (area !== "local") return;
     if (changes.mcphee_spelling_enabled) {
-      enabled = changes.mcphee_spelling_enabled.newValue !== false;
+      globalEnabled = changes.mcphee_spelling_enabled.newValue !== false;
+      syncDomWatcher();
+      syncMounts();
+    }
+    if (changes.mcphee_spelling_disabled_origins) {
+      var disabledOrigins = changes.mcphee_spelling_disabled_origins.newValue || {};
+      siteEnabled = !disabledOrigins[origin];
       syncDomWatcher();
       syncMounts();
     }

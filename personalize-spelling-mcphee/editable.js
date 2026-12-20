@@ -195,6 +195,7 @@
   function adapt(el) {
     if (isTextareaLike(el) || el.__mcpheeAdapted) return el;
     el.__mcpheeAdapted = true;
+    el.__mcpheePrevSpellcheckAttr = el.hasAttribute("spellcheck") ? el.getAttribute("spellcheck") : null;
     Object.defineProperty(el, "value", {
       configurable: true,
       get: function () { return serialize(el).text; },
@@ -220,12 +221,19 @@
 
   function unadapt(el) {
     if (!el || !el.__mcpheeAdapted) return;
+    var prevAttr = el.__mcpheePrevSpellcheckAttr;
     delete el.__mcpheeAdapted;
+    delete el.__mcpheePrevSpellcheckAttr;
     delete el.value;
     delete el.selectionStart;
     delete el.selectionEnd;
     delete el.selectionDirection;
     delete el.setSelectionRange;
+    if (prevAttr === null) {
+      el.removeAttribute("spellcheck");
+    } else if (prevAttr !== undefined) {
+      el.setAttribute("spellcheck", prevAttr);
+    }
   }
 
   var MARK_CLASS = {

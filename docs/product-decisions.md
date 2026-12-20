@@ -763,6 +763,15 @@ Linked from [AGENTS.md](../AGENTS.md).
     building clean local personal-knowledge stores and versioned client sync
     semantics now.
 
+## 2026-12-19 — Per-site toggle and popup clarity in the Firefox add-on
+
+- Creator asked for a way to toggle `personalized-spelling` off and back on per
+  site to test sites independently, and approved the popup switches
+  `Enabled on <host>` and `Enabled on all sites` along with the companion
+  cleanups (`unadapt()` restoring `spellcheck`, startup cleanup of orphaned
+  extension UI after upgrades, selector + live match status in popup rows, and
+  a user-gesture button for missing `<all_urls>` permission).
+
 ## Earlier standing decisions (recorded 2026-08-02)
 
 - **Double spaces**: exactly two spaces after sentence-ending punctuation

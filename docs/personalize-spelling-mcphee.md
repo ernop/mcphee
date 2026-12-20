@@ -28,8 +28,9 @@ warning at all, and still offering to submit.
   in the form.
 
 Allow a form from the toolbar icon on that page. Attach or remove a submit
-guard, or remove an allowed form, the same way. A global off switch stops
-checking everywhere without forgetting which forms you allowed.
+guard, or remove an allowed form, the same way. A per-site switch pauses
+checking on the current site, and a global switch pauses checking everywhere,
+both without forgetting which forms you allowed.
 
 The personal dictionary is shared across all sites in this browser, and an
 optional Sync setting in the popup can sync it with a self-hosted dictionary
@@ -46,6 +47,7 @@ These strings are used as the add-on's visible text:
 - Attach submit guard (per allowed form): **block submit** / **remove guard**
 - While choosing a submit button: **Click the submit / post button to block when this form has misspellings (Esc cancels)**
 - Empty list: **No forms on this page are allowed yet.**
-- Privacy line: **Only forms you allow are seen or checked. Nothing else changes.**
-- Global switch: **Enabled**
+- Privacy line: **Only forms you allow are seen or checked. Ctrl+Space opens word-origin synonyms.**
+- Per-site switch: **Enabled on \<host\>**
+- Global switch: **Enabled on all sites**
 - Optional sync toggle: **Sync** / **Dictionary hub URL (optional)**
