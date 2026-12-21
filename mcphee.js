@@ -10,44 +10,8 @@ var McPhee = (function () {
   // ===== spec/rules.json =====
 
   var MCPHEE_SPEC = {
-    "version": "3.16.0",
-    "baseDictionaryPolicy": "en_US_2026_plus_supplement",
-    "modernSupplement": {
-      "lowercase": [
-        "pickleball",
-        "onboarding",
-        "chatbot",
-        "chatbots",
-        "telehealth",
-        "wifi",
-        "subagent",
-        "subagents",
-        "unfollow",
-        "rideshare",
-        "fintech",
-        "config",
-        "wishlist",
-        "haha",
-        "omg",
-        "tbh"
-      ],
-      "cased": {
-        "airpods": "AirPods",
-        "iphone": "iPhone",
-        "github": "GitHub",
-        "youtube": "YouTube",
-        "reddit": "Reddit",
-        "openai": "OpenAI",
-        "chatgpt": "ChatGPT",
-        "spotify": "Spotify",
-        "whatsapp": "WhatsApp",
-        "gmail": "Gmail",
-        "https": "HTTPS",
-        "dns": "DNS",
-        "sms": "SMS",
-        "json": "JSON"
-      }
-    },
+    "version": "3.17.0",
+    "baseDictionaryPolicy": "en_US_2026_plus_vocabulary",
     "profiles": {
       "standard": {
         "misspelled": true,
@@ -1373,6 +1337,566 @@ var McPhee = (function () {
     }
   };
 
+  // ===== spec/vocabulary.json =====
+
+  var MCPHEE_VOCABULARY = {
+    "ranked": {
+      "cannot": 260,
+      "screenshot": 3400,
+      "swipe": 3600,
+      "backspace": 3800,
+      "screenshots": 3900,
+      "rearrange": 4200,
+      "workflow": 4200,
+      "autocorrect": 4400,
+      "swiped": 4500,
+      "sidebar": 4600,
+      "swiping": 4600,
+      "qwerty": 4800,
+      "rearranged": 4800,
+      "roadmap": 5000,
+      "unplug": 5000,
+      "chatbot": 5200,
+      "chatbots": 5400,
+      "rearranging": 5200,
+      "checkbox": 5400,
+      "checkboxes": 5500,
+      "dropdown": 5400,
+      "trackpad": 5600,
+      "hotkey": 5800,
+      "tooltip": 5800,
+      "wifi": 5900,
+      "config": 6000,
+      "haha": 6050,
+      "omg": 6100,
+      "tbh": 6150,
+      "keycap": 6200,
+      "keycaps": 6400,
+      "onboarding": 6450,
+      "pickleball": 6500,
+      "superkey": 6600,
+      "subagent": 6700,
+      "subagents": 6750,
+      "relayout": 6800,
+      "wishlist": 6900,
+      "rideshare": 7000,
+      "fintech": 7100,
+      "telehealth": 7200,
+      "unfollow": 7300
+    },
+    "shortWords": [
+      "of",
+      "to",
+      "in",
+      "is",
+      "on",
+      "by",
+      "it",
+      "or",
+      "be",
+      "at",
+      "as",
+      "an",
+      "we",
+      "us",
+      "if",
+      "my",
+      "do",
+      "no",
+      "he",
+      "up",
+      "so",
+      "am",
+      "me",
+      "go",
+      "oh",
+      "ok",
+      "hi",
+      "ad",
+      "ah",
+      "eh",
+      "ex",
+      "ha",
+      "id",
+      "ox",
+      "pi",
+      "uh",
+      "um",
+      "ya",
+      "yo",
+      "tv",
+      "pm",
+      "mr",
+      "ms",
+      "dr",
+      "vs"
+    ],
+    "shortAcronyms": [
+      "AI",
+      "BC",
+      "CA",
+      "CD",
+      "DB",
+      "DC",
+      "DJ",
+      "EU",
+      "GB",
+      "HR",
+      "IP",
+      "IQ",
+      "KB",
+      "LA",
+      "MB",
+      "NY",
+      "OS",
+      "PC",
+      "PR",
+      "QA",
+      "QR",
+      "SF",
+      "TB",
+      "UI",
+      "UK",
+      "UN",
+      "UX",
+      "VM",
+      "VR"
+    ],
+    "words": {
+      "brands": [
+        "AirPods",
+        "Android",
+        "Anthropic",
+        "Bluetooth",
+        "ChatGPT",
+        "Chromecast",
+        "Coldplay",
+        "Docker",
+        "Dropbox",
+        "Firefox",
+        "GitHub",
+        "Gmail",
+        "Gradle",
+        "IntelliJ",
+        "iPhone",
+        "Kotlin",
+        "Kubernetes",
+        "Linux",
+        "NVIDIA",
+        "OpenAI",
+        "PostgreSQL",
+        "Python",
+        "Reddit",
+        "Spotify",
+        "SQLite",
+        "Tesla",
+        "Ubuntu",
+        "WhatsApp",
+        "Xbox",
+        "YouTube"
+      ],
+      "places": [
+        "Alameda",
+        "Alhambra",
+        "Anaheim",
+        "Aptos",
+        "Arcata",
+        "Berkeley",
+        "Burbank",
+        "Burlingame",
+        "Calabasas",
+        "Campbell",
+        "Capitola",
+        "Carlsbad",
+        "Chico",
+        "Claremont",
+        "Cupertino",
+        "Daly",
+        "Encinitas",
+        "Escondido",
+        "Eureka",
+        "Fremont",
+        "Fresno",
+        "Fullerton",
+        "Gardena",
+        "Gatos",
+        "Glendale",
+        "Hayward",
+        "Irvine",
+        "Jose",
+        "Laguna",
+        "Livermore",
+        "Malibu",
+        "Mateo",
+        "Menlo",
+        "Merced",
+        "Milpitas",
+        "Modesto",
+        "Monterey",
+        "Oakland",
+        "Oceanside",
+        "Palo",
+        "Pasadena",
+        "Petaluma",
+        "Pleasanton",
+        "Pomona",
+        "Redwood",
+        "Reno",
+        "Richmond",
+        "Riverside",
+        "Sacramento",
+        "Salinas",
+        "Saratoga",
+        "Sausalito",
+        "SLC",
+        "SLO",
+        "Sonoma",
+        "Stockton",
+        "Sunnyvale",
+        "Torrance",
+        "Ventura",
+        "Walnut",
+        "Yosemite"
+      ],
+      "computing": [
+        "ADB",
+        "API",
+        "APK",
+        "autocomplete",
+        "autocompleter",
+        "autocompleters",
+        "autocompletion",
+        "AWS",
+        "backend",
+        "backfill",
+        "backport",
+        "BIOS",
+        "bitmask",
+        "boolean",
+        "botlike",
+        "buffer",
+        "bytecode",
+        "calc",
+        "captcha",
+        "CDN",
+        "changelog",
+        "chmod",
+        "CLI",
+        "clipboard",
+        "codebase",
+        "cooldown",
+        "CPU",
+        "CRM",
+        "cron",
+        "crontab",
+        "CSS",
+        "CSV",
+        "CUDA",
+        "cybersecurity",
+        "dashboard",
+        "datastore",
+        "debugger",
+        "decompile",
+        "deprecate",
+        "desc",
+        "dev",
+        "devs",
+        "DHCP",
+        "dirname",
+        "distro",
+        "DNS",
+        "DSL",
+        "dumpsys",
+        "ecommerce",
+        "emoji",
+        "emojis",
+        "Ethernet",
+        "FAQ",
+        "filename",
+        "filesystem",
+        "frontend",
+        "FTP",
+        "fullscreen",
+        "GCC",
+        "gitignore",
+        "GPU",
+        "grep",
+        "GUI",
+        "HDMI",
+        "hostname",
+        "hotfix",
+        "HTML",
+        "httpd",
+        "HTTPS",
+        "hyperlink",
+        "IDE",
+        "IME",
+        "installer",
+        "IPC",
+        "ISP",
+        "joystick",
+        "JSON",
+        "JVM",
+        "keypress",
+        "keystroke",
+        "LAN",
+        "laptop",
+        "LCD",
+        "LED",
+        "LLM",
+        "LMS",
+        "localhost",
+        "lockin",
+        "logcat",
+        "login",
+        "logout",
+        "MCP",
+        "middleware",
+        "mkdir",
+        "MLX",
+        "multitouch",
+        "NAS",
+        "NAT",
+        "nav",
+        "NFC",
+        "NVMe",
+        "OAuth",
+        "OCR",
+        "OEM",
+        "offline",
+        "OLED",
+        "PDF",
+        "permalink",
+        "plugin",
+        "plugins",
+        "PNG",
+        "popup",
+        "proj",
+        "RAM",
+        "reboot",
+        "regex",
+        "repo",
+        "repos",
+        "retry",
+        "RGB",
+        "rollback",
+        "RPC",
+        "RSS",
+        "rsync",
+        "runtime",
+        "scrollable",
+        "scrollbar",
+        "SDK",
+        "SEO",
+        "signup",
+        "smartphone",
+        "SMS",
+        "snippet",
+        "SQL",
+        "SSD",
+        "SSH",
+        "SSL",
+        "stderr",
+        "stdout",
+        "sudo",
+        "superuser",
+        "SVG",
+        "sync",
+        "synced",
+        "syncing",
+        "TCP",
+        "telemetry",
+        "thumbnail",
+        "TLS",
+        "touchscreen",
+        "trackball",
+        "tty",
+        "UDP",
+        "uninstall",
+        "URI",
+        "URL",
+        "USB",
+        "username",
+        "vibe",
+        "vibecoder",
+        "vibecoders",
+        "vibecoding",
+        "viewport",
+        "VPN",
+        "VPS",
+        "webhook",
+        "webpage",
+        "whitelist",
+        "widget",
+        "XML",
+        "YAML",
+        "zram",
+        "zsh"
+      ],
+      "chat": [
+        "AFK",
+        "ASAP",
+        "BRB",
+        "BTW",
+        "convo",
+        "convos",
+        "dems",
+        "DIY",
+        "ETA",
+        "FYI",
+        "gotta",
+        "IDK",
+        "IMHO",
+        "IMO",
+        "IRL",
+        "kinda",
+        "legit",
+        "LMAO",
+        "LOL",
+        "nah",
+        "NVM",
+        "obv",
+        "ofc",
+        "okie",
+        "OTOH",
+        "plz",
+        "ppl",
+        "probs",
+        "ROFL",
+        "RSVP",
+        "sorta",
+        "SOTA",
+        "thx",
+        "TIL",
+        "TLDR",
+        "TTYL",
+        "wanna",
+        "WIP",
+        "yep",
+        "yup"
+      ],
+      "everyday": [
+        "afterschool",
+        "combinability",
+        "combinable",
+        "cookware",
+        "ebook",
+        "ebooks",
+        "gifter",
+        "gifters",
+        "grok",
+        "livestream",
+        "livestreaming",
+        "noodle",
+        "pho",
+        "playstyle",
+        "playstyles",
+        "podcast",
+        "podcasts",
+        "reusable",
+        "shareable",
+        "smoothie",
+        "stackable",
+        "takeout",
+        "tofu",
+        "transhumanism",
+        "vegan",
+        "vegetarian",
+        "vlog",
+        "vlogger"
+      ]
+    },
+    "excluded": [
+      "http",
+      "www",
+      "gif",
+      "href",
+      "nbsp",
+      "src",
+      "mailto",
+      "onclick",
+      "bgcolor",
+      "amphtml",
+      "htmlhead",
+      "asdf",
+      "asdfg",
+      "qwer",
+      "qwert",
+      "hjkl",
+      "zxcv"
+    ],
+    "editorial": [
+      "abbr",
+      "advt",
+      "avdp",
+      "bdrm",
+      "biog",
+      "chge",
+      "conj",
+      "dded",
+      "eccl",
+      "ecol",
+      "elev",
+      "encl",
+      "ency",
+      "foll",
+      "furn",
+      "geog",
+      "geom",
+      "hgwy",
+      "incs",
+      "ital",
+      "masc",
+      "mdse",
+      "meas",
+      "mtge",
+      "neut",
+      "poss",
+      "pron",
+      "ques",
+      "rcpt",
+      "recd",
+      "secy",
+      "shpt",
+      "supt",
+      "terr",
+      "tnpk",
+      "wkly"
+    ],
+    "extraTypos": [
+      "abotu",
+      "acutally",
+      "ahve",
+      "andthe",
+      "aswell",
+      "atthe",
+      "bythe",
+      "cna",
+      "forthe",
+      "fromthe",
+      "helpsearchmemberscalendar",
+      "hvae",
+      "infront",
+      "inthe",
+      "keybaord",
+      "knwo",
+      "lkie",
+      "nad",
+      "ofthe",
+      "onthe",
+      "probaly",
+      "realy",
+      "shoudl",
+      "thankyou",
+      "tht",
+      "tme",
+      "tothe",
+      "withthe",
+      "wnat",
+      "yuo"
+    ]
+  };
+
   // ===== 01-constants.js =====
 
   var VERSION = MCPHEE_SPEC.version;
@@ -1452,18 +1976,65 @@ var McPhee = (function () {
   var CULTURE_ALLCAPS = MCPHEE_SPEC.cultureAllcaps;
   var CULTURE_WORDS = new Set(MCPHEE_SPEC.cultureWords);
 
-  // ---------- trimmed modern supplement (shared across platforms) ----------
-  var MODERN_SUPPLEMENT_LOWER = new Set(MCPHEE_SPEC.modernSupplement.lowercase);
-  var MODERN_SUPPLEMENT_CASED = MCPHEE_SPEC.modernSupplement.cased;
-  var MODERN_SUPPLEMENT_CASED_EXACT = new Set(
-    Object.keys(MODERN_SUPPLEMENT_CASED).map(function (k) { return MODERN_SUPPLEMENT_CASED[k]; })
-  );
+  // ---------- canonical unified vocabulary (spec/vocabulary.json) ----------
+  var VOCAB_LOWER = new Set();
+  var VOCAB_CASED = {};
+  var VOCAB_CASED_EXACT = new Set();
+  (function initCanonicalVocabulary() {
+    var rankedKeys = Object.keys(MCPHEE_VOCABULARY.ranked || {});
+    for (var i = 0; i < rankedKeys.length; i++) {
+      VOCAB_LOWER.add(rankedKeys[i]);
+    }
+    var shorts = MCPHEE_VOCABULARY.shortWords || [];
+    for (var j = 0; j < shorts.length; j++) {
+      VOCAB_LOWER.add(shorts[j]);
+    }
+    var shortAcros = MCPHEE_VOCABULARY.shortAcronyms || [];
+    for (var a = 0; a < shortAcros.length; a++) {
+      var ac = shortAcros[a];
+      var acLow = ac.toLowerCase();
+      if (!VOCAB_LOWER.has(acLow)) {
+        VOCAB_CASED[acLow] = ac;
+        VOCAB_CASED_EXACT.add(ac);
+      }
+    }
+    var groups = MCPHEE_VOCABULARY.words || {};
+    var groupNames = Object.keys(groups);
+    for (var g = 0; g < groupNames.length; g++) {
+      var list = groups[groupNames[g]] || [];
+      for (var k = 0; k < list.length; k++) {
+        var disp = list[k];
+        var low = disp.toLowerCase();
+        if (disp === low) {
+          VOCAB_LOWER.add(low);
+        } else {
+          VOCAB_CASED[low] = disp;
+          VOCAB_CASED_EXACT.add(disp);
+        }
+      }
+    }
+  })();
+
+  function parseCommonNames(text) {
+    var exact = new Set();
+    var byLower = new Map();
+    if (!text) return { exact: exact, byLower: byLower };
+    var lines = String(text).split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var s = lines[i].trim();
+      if (!s || s.charAt(0) === "#") continue;
+      exact.add(s);
+      var low = spellingKey(s);
+      if (!byLower.has(low)) byLower.set(low, s);
+    }
+    return { exact: exact, byLower: byLower };
+  }
 
   function cultureExpected(lower) {
     if (CULTURE_ALLCAPS[lower]) return CULTURE_ALLCAPS[lower];
     if (CULTURE_WORDS.has(lower)) return lower.charAt(0).toUpperCase() + lower.slice(1);
-    if (Object.prototype.hasOwnProperty.call(MODERN_SUPPLEMENT_CASED, lower)) {
-      return MODERN_SUPPLEMENT_CASED[lower];
+    if (Object.prototype.hasOwnProperty.call(VOCAB_CASED, lower)) {
+      return VOCAB_CASED[lower];
     }
     return null;
   }
@@ -1959,6 +2530,11 @@ var McPhee = (function () {
     this.loadIgnoredWords();
     this.freqRank = freqRank || null;
     this.bigrams = options.bigrams || null;
+    var parsedNames = typeof options.commonNames === "string"
+      ? parseCommonNames(options.commonNames)
+      : (options.commonNames || { exact: new Set(), byLower: new Map() });
+    this.commonNamesExact = parsedNames.exact || new Set();
+    this.commonNamesByLower = parsedNames.byLower || new Map();
     this.origins = options.origins || null;
     this.thesaurusUrl = options.thesaurusUrl || null;
     this.thesaurus = typeof options.thesaurus === "string"
@@ -2714,7 +3290,10 @@ var McPhee = (function () {
   };
 
   Checker.prototype._dictHas = function (word, dicts) {
-    if (MODERN_SUPPLEMENT_LOWER.has(word) || MODERN_SUPPLEMENT_CASED_EXACT.has(word)) {
+    if (VOCAB_LOWER.has(word) || VOCAB_CASED_EXACT.has(word)) {
+      return true;
+    }
+    if (this.commonNamesExact.has(word)) {
       return true;
     }
     for (var i = 0; i < dicts.length; i++) {
@@ -2765,8 +3344,9 @@ var McPhee = (function () {
     if (!/^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/.test(word)) return "unknown";
     if (/^[A-Z][a-z'\u2019]+$/.test(word) && this._lookupAutofix(lower)) return "misspelled";
     if (word !== word.toLowerCase()) return "unknown";
-    if (Object.prototype.hasOwnProperty.call(MODERN_SUPPLEMENT_CASED, lower)) return "unknown";
-    if (lower.length >= 3 && this._dictHas(plain.charAt(0).toUpperCase() + plain.slice(1), dicts)) return "unknown";
+    if (Object.prototype.hasOwnProperty.call(VOCAB_CASED, lower)) return "unknown";
+    if (lower.length >= 3 && (this._dictHas(plain.charAt(0).toUpperCase() + plain.slice(1), dicts)
+      || this.commonNamesByLower.has(lower))) return "unknown";
     return "misspelled";
   };
 
@@ -3387,9 +3967,12 @@ var McPhee = (function () {
           expected = this.cultureWords.has(lower)
             ? lower.charAt(0).toUpperCase() + lower.slice(1)
             : cultureExpected(lower);
-          if (!expected && cls === "unknown"
-            && this._dictHas(lower.charAt(0).toUpperCase() + lower.slice(1), dicts)) {
-            expected = lower.charAt(0).toUpperCase() + lower.slice(1);
+          if (!expected && cls === "unknown") {
+            if (this.commonNamesByLower.has(lower)) {
+              expected = this.commonNamesByLower.get(lower);
+            } else if (this._dictHas(lower.charAt(0).toUpperCase() + lower.slice(1), dicts)) {
+              expected = lower.charAt(0).toUpperCase() + lower.slice(1);
+            }
           }
           if (!expected && cls === "misspelled" && lower.length >= 3
             && this._dictHas(lower.toUpperCase(), dicts)) {
@@ -6537,6 +7120,7 @@ var McPhee = (function () {
     var idxFreq = -1;
     var idxBigrams = -1;
     var idxOrigins = -1;
+    var idxNames = -1;
     if (options.affUrl2026 && options.dicUrl2026) {
       idx2026 = loads.length;
       loads.push(loadText(options.affUrl2026), loadText(options.dicUrl2026));
@@ -6552,6 +7136,10 @@ var McPhee = (function () {
     if (options.originsUrl) {
       idxOrigins = loads.length;
       loads.push(loadText(options.originsUrl));
+    }
+    if (options.namesUrl) {
+      idxNames = loads.length;
+      loads.push(loadText(options.namesUrl));
     }
     function yieldTask() {
       return typeof setTimeout === "function"
@@ -6582,6 +7170,9 @@ var McPhee = (function () {
         }
         if (idxOrigins >= 0 && parts[idxOrigins]) {
           createOpts.origins = parseOrigins(parts[idxOrigins]);
+        }
+        if (idxNames >= 0 && parts[idxNames]) {
+          createOpts.commonNames = parseCommonNames(parts[idxNames]);
         }
         var checker = new Checker(dict, createOpts, freqRank);
         if (checker.remote && options.autoSync !== false) {
@@ -7808,6 +8399,7 @@ var McPhee = (function () {
     create: create,
     version: VERSION,
     spec: MCPHEE_SPEC,
+    vocabulary: MCPHEE_VOCABULARY,
     profiles: PROFILES,
     checkers: CHECKER_CATALOG,
     capsStyles: CAPS_STYLES,

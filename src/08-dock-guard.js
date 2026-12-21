@@ -219,6 +219,7 @@
     var idxFreq = -1;
     var idxBigrams = -1;
     var idxOrigins = -1;
+    var idxNames = -1;
     if (options.affUrl2026 && options.dicUrl2026) {
       idx2026 = loads.length;
       loads.push(loadText(options.affUrl2026), loadText(options.dicUrl2026));
@@ -234,6 +235,10 @@
     if (options.originsUrl) {
       idxOrigins = loads.length;
       loads.push(loadText(options.originsUrl));
+    }
+    if (options.namesUrl) {
+      idxNames = loads.length;
+      loads.push(loadText(options.namesUrl));
     }
     function yieldTask() {
       return typeof setTimeout === "function"
@@ -264,6 +269,9 @@
         }
         if (idxOrigins >= 0 && parts[idxOrigins]) {
           createOpts.origins = parseOrigins(parts[idxOrigins]);
+        }
+        if (idxNames >= 0 && parts[idxNames]) {
+          createOpts.commonNames = parseCommonNames(parts[idxNames]);
         }
         var checker = new Checker(dict, createOpts, freqRank);
         if (checker.remote && options.autoSync !== false) {

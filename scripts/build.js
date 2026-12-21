@@ -10,6 +10,7 @@ const path = require("path");
 const root = path.join(__dirname, "..");
 const srcDir = path.join(root, "src");
 const specPath = path.join(root, "spec", "rules.json");
+const vocabPath = path.join(root, "spec", "vocabulary.json");
 const pkgPath = path.join(root, "package.json");
 const outPath = path.join(root, "mcphee.js");
 
@@ -32,6 +33,7 @@ const footer = [
   "    create: create,",
   "    version: VERSION,",
   "    spec: MCPHEE_SPEC,",
+  "    vocabulary: MCPHEE_VOCABULARY,",
   "    profiles: PROFILES,",
   "    checkers: CHECKER_CATALOG,",
   "    capsStyles: CAPS_STYLES,",
@@ -54,13 +56,16 @@ const footer = [
 function buildOutput() {
   const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8"));
   const spec = JSON.parse(fs.readFileSync(specPath, "utf8"));
+  const vocab = JSON.parse(fs.readFileSync(vocabPath, "utf8"));
   if (spec.version !== pkg.version) {
     throw new Error(
       "Version mismatch: spec/rules.json has " + spec.version + " while package.json has " + pkg.version
     );
   }
   const specBlock = "  // ===== spec/rules.json =====\n\n  var MCPHEE_SPEC = "
-    + JSON.stringify(spec, null, 2).replace(/\n/g, "\n  ") + ";";
+    + JSON.stringify(spec, null, 2).replace(/\n/g, "\n  ") + ";\n\n"
+    + "  // ===== spec/vocabulary.json =====\n\n  var MCPHEE_VOCABULARY = "
+    + JSON.stringify(vocab, null, 2).replace(/\n/g, "\n  ") + ";";
 
   const files = fs.readdirSync(srcDir)
     .filter((f) => f.endsWith(".js"))

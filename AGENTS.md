@@ -81,10 +81,16 @@ Technical:
   truthful personal knowledge, shared linguistic core vs. modality-local motor
   models), internal honesty rule, mandatory workaround call-outs, and ban on
   fake blurred or pulsing loading placeholders.
-- `spec/rules.json` + `spec/parity-fixtures.json` — canonical shared rules,
-  tables, profiles, trimmed modern dictionary supplement, Viterbi/contextual
-  scoring constants, and cross-platform parity fixtures consumed by both Web
-  JS (`scripts/build.js`) and Android Kotlin (`scripts/sync-hosts.sh --data-only`).
+- `spec/rules.json`, `spec/vocabulary.json`, and `spec/parity-fixtures.json` —
+  canonical shared rules, curated modern/place/computing/chat vocabulary,
+  profiles, Viterbi/contextual scoring constants, and cross-platform parity
+  fixtures consumed by both Web JS (`scripts/build.js`) and native engines
+  (`scripts/sync-hosts.sh --data-only`).
+- `vendor/names/common-names-en.txt` and `scripts/build-lexicon.py` —
+  upstream common US first- and last-name list (9,218 entries) and the
+  deterministic lexicon cleaner that keeps `vendor/wordfreq/en-30k.txt` and
+  `vendor/wordfreq/en-bigrams.txt` free of unverified crawl rows (enforced by
+  `npm test`).
 - [CHANGELOG.md](CHANGELOG.md) — version history. Bump the version on every
   behavior change.
 - [personalize-spelling-mcphee/README.md](personalize-spelling-mcphee/README.md)

@@ -33,7 +33,7 @@ if [ "$#" -lt 1 ]; then
   exit 2
 fi
 
-DATA_FILES="spec/rules.json spec/parity-fixtures.json vendor/typo/en_US.aff vendor/typo/en_US.dic vendor/typo/en_US_2026.aff vendor/typo/en_US_2026.dic vendor/wordfreq/en-30k.txt vendor/wordfreq/en-bigrams.txt vendor/etymology/en-origins.txt vendor/etymology/en-thesaurus.txt vendor/etymology/README_origins.txt"
+DATA_FILES="spec/rules.json spec/vocabulary.json spec/parity-fixtures.json vendor/typo/en_US.aff vendor/typo/en_US.dic vendor/typo/en_US_2026.aff vendor/typo/en_US_2026.dic vendor/wordfreq/en-30k.txt vendor/wordfreq/en-bigrams.txt vendor/names/common-names-en.txt vendor/etymology/en-origins.txt vendor/etymology/en-thesaurus.txt vendor/etymology/README_origins.txt"
 WEB_FILES="mcphee.js mcphee.css vendor/typo/typo.min.js"
 
 if [ "$DATA_ONLY" -eq 1 ]; then
@@ -64,7 +64,7 @@ for DEST in "$@"; do
       echo "ok    $DEST matches mcphee $(node -e "console.log(require(process.argv[1]).version)" "$ROOT/package.json")"
     fi
   else
-    mkdir -p "$DEST/spec" "$DEST/vendor/typo" "$DEST/vendor/wordfreq" "$DEST/vendor/etymology"
+    mkdir -p "$DEST/spec" "$DEST/vendor/typo" "$DEST/vendor/wordfreq" "$DEST/vendor/names" "$DEST/vendor/etymology"
     for F in $FILES; do
       cp "$ROOT/$F" "$DEST/$F"
     done

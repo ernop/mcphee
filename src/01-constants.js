@@ -75,18 +75,65 @@
   var CULTURE_ALLCAPS = MCPHEE_SPEC.cultureAllcaps;
   var CULTURE_WORDS = new Set(MCPHEE_SPEC.cultureWords);
 
-  // ---------- trimmed modern supplement (shared across platforms) ----------
-  var MODERN_SUPPLEMENT_LOWER = new Set(MCPHEE_SPEC.modernSupplement.lowercase);
-  var MODERN_SUPPLEMENT_CASED = MCPHEE_SPEC.modernSupplement.cased;
-  var MODERN_SUPPLEMENT_CASED_EXACT = new Set(
-    Object.keys(MODERN_SUPPLEMENT_CASED).map(function (k) { return MODERN_SUPPLEMENT_CASED[k]; })
-  );
+  // ---------- canonical unified vocabulary (spec/vocabulary.json) ----------
+  var VOCAB_LOWER = new Set();
+  var VOCAB_CASED = {};
+  var VOCAB_CASED_EXACT = new Set();
+  (function initCanonicalVocabulary() {
+    var rankedKeys = Object.keys(MCPHEE_VOCABULARY.ranked || {});
+    for (var i = 0; i < rankedKeys.length; i++) {
+      VOCAB_LOWER.add(rankedKeys[i]);
+    }
+    var shorts = MCPHEE_VOCABULARY.shortWords || [];
+    for (var j = 0; j < shorts.length; j++) {
+      VOCAB_LOWER.add(shorts[j]);
+    }
+    var shortAcros = MCPHEE_VOCABULARY.shortAcronyms || [];
+    for (var a = 0; a < shortAcros.length; a++) {
+      var ac = shortAcros[a];
+      var acLow = ac.toLowerCase();
+      if (!VOCAB_LOWER.has(acLow)) {
+        VOCAB_CASED[acLow] = ac;
+        VOCAB_CASED_EXACT.add(ac);
+      }
+    }
+    var groups = MCPHEE_VOCABULARY.words || {};
+    var groupNames = Object.keys(groups);
+    for (var g = 0; g < groupNames.length; g++) {
+      var list = groups[groupNames[g]] || [];
+      for (var k = 0; k < list.length; k++) {
+        var disp = list[k];
+        var low = disp.toLowerCase();
+        if (disp === low) {
+          VOCAB_LOWER.add(low);
+        } else {
+          VOCAB_CASED[low] = disp;
+          VOCAB_CASED_EXACT.add(disp);
+        }
+      }
+    }
+  })();
+
+  function parseCommonNames(text) {
+    var exact = new Set();
+    var byLower = new Map();
+    if (!text) return { exact: exact, byLower: byLower };
+    var lines = String(text).split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var s = lines[i].trim();
+      if (!s || s.charAt(0) === "#") continue;
+      exact.add(s);
+      var low = spellingKey(s);
+      if (!byLower.has(low)) byLower.set(low, s);
+    }
+    return { exact: exact, byLower: byLower };
+  }
 
   function cultureExpected(lower) {
     if (CULTURE_ALLCAPS[lower]) return CULTURE_ALLCAPS[lower];
     if (CULTURE_WORDS.has(lower)) return lower.charAt(0).toUpperCase() + lower.slice(1);
-    if (Object.prototype.hasOwnProperty.call(MODERN_SUPPLEMENT_CASED, lower)) {
-      return MODERN_SUPPLEMENT_CASED[lower];
+    if (Object.prototype.hasOwnProperty.call(VOCAB_CASED, lower)) {
+      return VOCAB_CASED[lower];
     }
     return null;
   }

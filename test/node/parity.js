@@ -20,6 +20,7 @@ async function main() {
     dicUrl2026: "vendor/typo/en_US_2026.dic",
     freqUrl: "vendor/wordfreq/en-30k.txt",
     bigramUrl: "vendor/wordfreq/en-bigrams.txt",
+    namesUrl: "vendor/names/common-names-en.txt",
     originsUrl: "vendor/etymology/en-origins.txt",
     thesaurusUrl: "vendor/etymology/en-thesaurus.txt",
     customDictStorageKey: "parity_test_dict",

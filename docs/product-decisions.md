@@ -772,6 +772,36 @@ Linked from [AGENTS.md](../AGENTS.md).
   extension UI after upgrades, selector + live match status in popup rows, and
   a user-gesture button for missing `<all_urls>` permission).
 
+## 2026-12-20 — Unified upstream dictionaries and zero ship-and-discard lexicon
+
+- Creator directed:
+  - Do not allow near-term or long-term divergence between upstream McPhee and
+    downstream clients; the intention is a fully unified system that takes
+    ownership of every shared asset, including dictionaries, designed from base
+    principles.
+  - Do not ship words in a frequency dictionary only to discard thousands of
+    them later at runtime ("so you're saying we have words in a dictionary
+    which we bother to release and ship, but then we later discard them? this
+    doesn't seem like the right setup at all").
+  - Include everyday modern terms, regional places, computing abbreviations,
+    and conversational words that real typing actually uses rather than letting
+    stale dictionary filters hide them.
+- Agent's implementation notes, not the creator's statements:
+  - Shipped in `3.17.0`: replaced `rules.json`'s `modernSupplement` and
+    platform-local vocabulary forks with one canonical `spec/vocabulary.json`
+    embedded into `mcphee.js` and synced verbatim via `scripts/sync-hosts.sh`;
+    moved the curated US common first- and last-name list
+    (`vendor/names/common-names-en.txt`, 9,218 names) upstream so Web, the
+    Firefox add-on, and native clients share one name corpus; added
+    `scripts/build-lexicon.py` (enforced by `npm test`) to clean
+    `vendor/wordfreq/en-30k.txt` at build time (`30,000` raw crawl tokens
+    reduced to `25,206` verified US English words with zero runtime discards,
+    rewriting apostrophe-stripped contractions like `dont` and `cant` to their
+    true apostrophe spellings) while remapping `vendor/wordfreq/en-bigrams.txt`
+    (`98,774` clean bigrams, `98.8%` retained) in lockstep. British-only
+    spellings remain excluded from `en_US_2026` plus `spec/vocabulary.json` so
+    US English spellchecking stays consistent.
+
 ## Earlier standing decisions (recorded 2026-08-02)
 
 - **Double spaces**: exactly two spaces after sentence-ending punctuation

@@ -181,6 +181,7 @@
         dicUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.dic"),
         freqUrl: api.runtime.getURL("vendor/wordfreq/en-30k.txt"),
         bigramUrl: api.runtime.getURL("vendor/wordfreq/en-bigrams.txt"),
+        namesUrl: api.runtime.getURL("vendor/names/common-names-en.txt"),
         originsUrl: api.runtime.getURL("vendor/etymology/en-origins.txt"),
         thesaurusUrl: api.runtime.getURL("vendor/etymology/en-thesaurus.txt"),
         contextualSynonyms: makeContextualSynonymsHandler(),

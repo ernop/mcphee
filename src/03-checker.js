@@ -40,6 +40,11 @@
     this.loadIgnoredWords();
     this.freqRank = freqRank || null;
     this.bigrams = options.bigrams || null;
+    var parsedNames = typeof options.commonNames === "string"
+      ? parseCommonNames(options.commonNames)
+      : (options.commonNames || { exact: new Set(), byLower: new Map() });
+    this.commonNamesExact = parsedNames.exact || new Set();
+    this.commonNamesByLower = parsedNames.byLower || new Map();
     this.origins = options.origins || null;
     this.thesaurusUrl = options.thesaurusUrl || null;
     this.thesaurus = typeof options.thesaurus === "string"
@@ -795,7 +800,10 @@
   };
 
   Checker.prototype._dictHas = function (word, dicts) {
-    if (MODERN_SUPPLEMENT_LOWER.has(word) || MODERN_SUPPLEMENT_CASED_EXACT.has(word)) {
+    if (VOCAB_LOWER.has(word) || VOCAB_CASED_EXACT.has(word)) {
+      return true;
+    }
+    if (this.commonNamesExact.has(word)) {
       return true;
     }
     for (var i = 0; i < dicts.length; i++) {
@@ -846,8 +854,9 @@
     if (!/^[A-Za-z]+(?:['\u2019][A-Za-z]+)*$/.test(word)) return "unknown";
     if (/^[A-Z][a-z'\u2019]+$/.test(word) && this._lookupAutofix(lower)) return "misspelled";
     if (word !== word.toLowerCase()) return "unknown";
-    if (Object.prototype.hasOwnProperty.call(MODERN_SUPPLEMENT_CASED, lower)) return "unknown";
-    if (lower.length >= 3 && this._dictHas(plain.charAt(0).toUpperCase() + plain.slice(1), dicts)) return "unknown";
+    if (Object.prototype.hasOwnProperty.call(VOCAB_CASED, lower)) return "unknown";
+    if (lower.length >= 3 && (this._dictHas(plain.charAt(0).toUpperCase() + plain.slice(1), dicts)
+      || this.commonNamesByLower.has(lower))) return "unknown";
     return "misspelled";
   };
 
@@ -1468,9 +1477,12 @@
           expected = this.cultureWords.has(lower)
             ? lower.charAt(0).toUpperCase() + lower.slice(1)
             : cultureExpected(lower);
-          if (!expected && cls === "unknown"
-            && this._dictHas(lower.charAt(0).toUpperCase() + lower.slice(1), dicts)) {
-            expected = lower.charAt(0).toUpperCase() + lower.slice(1);
+          if (!expected && cls === "unknown") {
+            if (this.commonNamesByLower.has(lower)) {
+              expected = this.commonNamesByLower.get(lower);
+            } else if (this._dictHas(lower.charAt(0).toUpperCase() + lower.slice(1), dicts)) {
+              expected = lower.charAt(0).toUpperCase() + lower.slice(1);
+            }
           }
           if (!expected && cls === "misspelled" && lower.length >= 3
             && this._dictHas(lower.toUpperCase(), dicts)) {
