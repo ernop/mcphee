@@ -795,10 +795,10 @@ Linked from [AGENTS.md](../AGENTS.md).
     Firefox add-on, and native clients share one name corpus; added
     `scripts/build-lexicon.py` (enforced by `npm test`) to clean
     `vendor/wordfreq/en-30k.txt` at build time (`30,000` raw crawl tokens
-    reduced to `25,206` verified US English words with zero runtime discards,
+    reduced to `24,680` verified US English words with zero runtime discards,
     rewriting apostrophe-stripped contractions like `dont` and `cant` to their
     true apostrophe spellings) while remapping `vendor/wordfreq/en-bigrams.txt`
-    (`98,774` clean bigrams, `98.8%` retained) in lockstep. British-only
+    (`98,760` clean bigrams, `98.8%` retained) in lockstep. British-only
     spellings remain excluded from `en_US_2026` plus `spec/vocabulary.json` so
     US English spellchecking stays consistent.
 

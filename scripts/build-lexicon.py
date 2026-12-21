@@ -5,8 +5,8 @@ Eliminates the ship-and-discard cycle where raw 2005 web-crawl tokens (markup, s
 spam, foreign fragments, unpunctuated contractions, and known typos) were shipped in en-30k.txt
 and filtered back out at runtime on every client startup.
 
-Every row remaining in en-30k.txt is a verified English word, real apostrophe contraction,
-curated vocabulary entry, or bundled person name, and every bigram ID in en-bigrams.txt is
+Every row remaining in en-30k.txt is a verified US English word, real apostrophe
+contraction, or curated vocabulary entry, and every bigram ID in en-bigrams.txt is
 remapped cleanly to the exact 0-based line index of en-30k.txt.
 
 Idempotent: running again against an already-clean en-30k.txt + en-bigrams.txt produces zero diff.
@@ -30,7 +30,6 @@ AFF_PATH = ROOT / "vendor" / "typo" / "en_US_2026.aff"
 DIC_PATH = ROOT / "vendor" / "typo" / "en_US_2026.dic"
 RULES_PATH = ROOT / "spec" / "rules.json"
 VOCAB_PATH = ROOT / "spec" / "vocabulary.json"
-NAMES_PATH = ROOT / "vendor" / "names" / "common-names-en.txt"
 
 MAX_BIGRAM_WORDS = 32_768  # 15-bit packing in 03b-viterbi.js: (id1 << 15) | id2
 ROMAN_NUMERAL_RE = re.compile(r"^c?(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$")
@@ -145,14 +144,6 @@ def build_clean_lexicon(check_only: bool = False) -> int:
     vocab = json.loads(VOCAB_PATH.read_text(encoding="utf-8"))
     h_low, h_cap, nosuggest = load_hunspell(AFF_PATH, DIC_PATH)
 
-    names_lower: Set[str] = set()
-    if NAMES_PATH.exists():
-        for line in NAMES_PATH.read_text(encoding="utf-8").splitlines():
-            s = line.strip()
-            if s and not s.startswith("#"):
-                names_lower.add(s.lower())
-                names_lower.add(re.sub(r"[^a-z]", "", s.lower()))
-
     short_words = set(vocab["shortWords"])
     short_acronyms = {w.lower() for w in vocab["shortAcronyms"]}
     ranked_words = set(vocab["ranked"].keys())
@@ -219,7 +210,7 @@ def build_clean_lexicon(check_only: bool = False) -> int:
         if not re.fullmatch(r"[a-z]+(?:'[a-z]+)?", w):
             dropped += 1
             continue
-        if w in h_low or w in h_cap or w in curated_words or w in names_lower:
+        if w in h_low or w in h_cap or w in curated_words:
             keep_word(w, old_idx)
         else:
             dropped += 1
