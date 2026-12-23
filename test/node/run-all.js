@@ -17,6 +17,7 @@ const files = [
   "origins.js",
   "thesaurus.js",
   "parity.js",
+  "style.js",
 ];
 let failed = 0;
 

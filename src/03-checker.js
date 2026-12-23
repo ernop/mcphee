@@ -25,6 +25,12 @@
     this.snippetsStorageKey = options.snippetsStorageKey || (this.storageKey + ":snippets");
     this.snippets = [];
     this.loadSnippets();
+    this.personalStyleStorageKey = options.personalStyleStorageKey || (this.storageKey + ":personal_style");
+    this.personalStyle = { schemaVersion: 1, customWords: [], personalTypos: [], shorthands: [], preferredForms: [], consistencyRules: [] };
+    this.loadPersonalStyle();
+    if (options.personalStyle && typeof options.personalStyle === "object") {
+      this.setPersonalStyle(options.personalStyle, { persist: false });
+    }
     this.defaultProfile = options.profile && PROFILES[options.profile] ? options.profile : "standard";
     this.defaultRuleOverrides = options.rules || {};
     this.defaultCheckerOverrides = options.checkers || {};
@@ -33,6 +39,8 @@
     this._dictBuckets = new WeakMap();
     this.customWords = new Set();
     this.loadCustomDict();
+    this._personalFormIndex = null;
+    this._rebuildPersonalFormIndex();
     this.cultureWords = new Set((options.cultureWords || []).map(spellingKey));
     this.exclude = options.exclude || null;
     this.ignoreStorageKey = options.ignoreStorageKey || (this.storageKey + ":ignored");
@@ -598,15 +606,79 @@
   Checker.prototype.loadCustomDict = function () {
     var stored = this._readStore(this.storageKey, []);
     this.customWords = new Set(Array.isArray(stored) ? stored.map(spellingKey).filter(Boolean) : []);
+    if (this._personalFormIndex !== undefined) this._rebuildPersonalFormIndex();
   };
 
   Checker.prototype.saveCustomDict = function () {
     this._writeStore(this.storageKey, Array.from(this.customWords).sort());
   };
 
+  Checker.prototype._rebuildPersonalFormIndex = function () {
+    var ps = this.personalStyle || {};
+    var mergedCustom = Array.isArray(ps.customWords) ? ps.customWords.slice() : [];
+    var seen = new Set(mergedCustom.filter(isActiveStyleEntry).map(function (c) { return styleNorm(c.form); }));
+    if (this.customWords) {
+      this.customWords.forEach(function (w) {
+        var norm = styleNorm(w);
+        if (norm && !seen.has(norm)) {
+          seen.add(norm);
+          mergedCustom.push({ id: "cw:" + norm, form: w });
+        }
+      });
+    }
+    this._personalFormIndex = new PersonalFormIndex({
+      schemaVersion: 1,
+      customWords: mergedCustom,
+      shorthands: ps.shorthands || [],
+      preferredForms: ps.preferredForms || [],
+      consistencyRules: ps.consistencyRules || [],
+    });
+  };
+
+  Checker.prototype.loadPersonalStyle = function () {
+    var stored = this._readStore(this.personalStyleStorageKey, null);
+    if (stored && typeof stored === "object") {
+      var check = validatePersonalStyle(stored);
+      if (check.valid) {
+        this.personalStyle = Object.assign({ schemaVersion: 1 }, stored);
+      }
+    }
+  };
+
+  Checker.prototype.setPersonalStyle = function (bundle, opts) {
+    var check = validatePersonalStyle(bundle);
+    if (!check.valid) {
+      var msg = check.errors.map(function (e) { return e.code + ": " + e.message; }).join("; ");
+      throw new Error("PERSONAL_STYLE_INVALID: " + msg);
+    }
+    this.personalStyle = Object.assign({
+      schemaVersion: 1,
+      customWords: [],
+      personalTypos: [],
+      shorthands: [],
+      preferredForms: [],
+      consistencyRules: [],
+    }, bundle);
+    this._rebuildPersonalFormIndex();
+    if (!opts || opts.persist !== false) {
+      this._writeStore(this.personalStyleStorageKey, this.personalStyle);
+    }
+    return this.personalStyle;
+  };
+
+  Checker.prototype.getPersonalStyle = function () {
+    return Object.assign({}, this.personalStyle);
+  };
+
+  Checker.prototype.findProtectedSpans = function (text, opts) {
+    var excludedList = this.excludedRanges(text, opts);
+    return this._personalFormIndex.findProtectedSpans(text, excludedList);
+  };
+
   Checker.prototype.addCustomWord = function (word) {
     var key = spellingKey(String(word));
     this.customWords.add(key);
+    this._rebuildPersonalFormIndex();
     this.suggestionCache.clear();
     this.edit1Cache.clear();
     this.saveCustomDict();
@@ -617,6 +689,7 @@
   Checker.prototype.removeCustomWord = function (word) {
     var key = spellingKey(String(word));
     this.customWords.delete(key);
+    this._rebuildPersonalFormIndex();
     this.suggestionCache.clear();
     this.edit1Cache.clear();
     this.saveCustomDict();
@@ -638,6 +711,7 @@
       }
     });
     if (addedWords.length) {
+      this._rebuildPersonalFormIndex();
       this.suggestionCache.clear();
       this.edit1Cache.clear();
       this.saveCustomDict();
@@ -1455,7 +1529,26 @@
     var issues = [];
     var words = [];
     var excludedList = this.excludedRanges(text, opts);
-    var excluded = rangeCursor(excludedList);
+    var protectedSpans = this._personalFormIndex
+      ? this._personalFormIndex.findProtectedSpans(text, excludedList)
+      : [];
+    var styleProfile = (opts && opts.profile && PROFILES[opts.profile]) ? opts.profile : this.defaultProfile;
+    var styleIssues = this._personalFormIndex
+      ? this._personalFormIndex.findStyleIssues(text, styleProfile, excludedList)
+      : [];
+    var tokenExcludedList = excludedList.slice();
+    for (var psIdx = 0; psIdx < protectedSpans.length; psIdx++) {
+      // Only exclude punctuated/non-standard forms (e.g. to', w/, w/o) from TOKEN_RE so plain
+      // alphabetic custom words still participate in repetition and sentence-start checks.
+      if (!/^[A-Za-z0-9_]+(?:['\u2019][A-Za-z0-9_]+)*$/.test(protectedSpans[psIdx].text)) {
+        tokenExcludedList.push([protectedSpans[psIdx].start, protectedSpans[psIdx].end]);
+      }
+    }
+    for (var siIdx = 0; siIdx < styleIssues.length; siIdx++) {
+      tokenExcludedList.push([styleIssues[siIdx].start, styleIssues[siIdx].end]);
+    }
+    tokenExcludedList.sort(function (a, b) { return a[0] - b[0] || a[1] - b[1]; });
+    var excluded = rangeCursor(tokenExcludedList);
     var capsObs = (rules.caps || rules.sentenceCapitalization)
       ? this._capsObservationsWithRanges(text, excludedList, dicts)
       : null;
@@ -1531,6 +1624,12 @@
       this._capsDeparturesFrom(text, capsObs).forEach(function (c) {
         if (!flaggedCursor(c.start, c.end)) issues.push(c);
       });
+    }
+    for (var stOut = 0; stOut < styleIssues.length; stOut++) {
+      issues.push(styleIssues[stOut]);
+    }
+    if (styleIssues.length) {
+      issues.sort(function (a, b) { return a.start - b.start || a.end - b.end; });
     }
     if (opts && typeof opts.caret === "number") {
       issues = hideTypingWord(issues, text, opts.caret);
@@ -1623,6 +1722,8 @@
         edit = { start: issue.start, end: issue.end, to: issue.value.charAt(0).toUpperCase() + issue.value.slice(1) };
       } else if (issue.kind === "doublespace") {
         edit = { start: issue.start, end: issue.end, to: issue.collapseTo, spacing: true };
+      } else if (issue.kind === "style_preference" && issue.automatic && issue.expected) {
+        edit = { start: issue.start, end: issue.end, to: issue.expected };
       }
       if (edit && starts.has(edit.start) && !edit.spacing) {
         edit = Object.assign({}, edit, { to: edit.to.charAt(0).toUpperCase() + edit.to.slice(1) });

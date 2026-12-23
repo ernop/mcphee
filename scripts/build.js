@@ -43,6 +43,7 @@ const footer = [
   "    webExclusions: buildWebExclusions,",
   "    createOperationId: createOperationId,",
   "    Checker: Checker,",
+  "    PersonalStyle: PersonalStyle,",
   "    parseThesaurus: parseThesaurus,",
   "    bindControlTap: bindControlTap,",
   "    bindWordChooser: bindWordChooser,",

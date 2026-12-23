@@ -1,5 +1,13 @@
 # McPhee changelog
 
+## 3.18.0 — 2026-12-22
+
+Add canonical personal-style schema, punctuated personal-form protection, profile-scoped preferred-form rules, and document consistency checks with shared cross-platform conformance fixtures.
+
+- **Personal style spec and fixtures (`spec/personal-style.schema.json`, `spec/style-conformance-tests.json`, `scripts/sync-hosts.sh`):** Defined a versioned schema separating custom words, personal typos, shorthands, profile-scoped preferred forms (`suggest` vs `enforce`), and document consistency checks (`warn_mixed` vs `require_preferred`), together with executable cross-platform conformance fixtures synced via `--data-only`.
+- **Boundary-aware punctuated form matching and style diagnostics (`src/03c-personal-style.js`, `src/03-checker.js`, `scripts/build.js`):** Added `PersonalStyle` validation (rejecting cycles, conflicting targets per profile, duplicate shorthand triggers, and blind enforcement of context-dependent rules), longest-first boundary-aware matching for punctuated abbreviations (`to'`, `w/`, `w/o`, curly apostrophe equivalence, single-quote and URL/code guards), double-quoted speech guards on style rewrites, and `style_preference` / `style_consistency` diagnostics in `analyze()` and `localFix()`.
+- **Node conformance suite (`test/node/style.js`, `test/node/run-all.js`):** Added automated execution of `spec/style-conformance-tests.json` under `npm test`.
+
 ## 3.17.0 — 2026-12-20
 
 Unify curated vocabulary, common person names, and a clean build-time lexicon directly in upstream McPhee so every platform consumes one source of truth with zero ship-and-discard filtering.
