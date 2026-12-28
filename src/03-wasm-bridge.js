@@ -602,6 +602,11 @@
     this._dispatch("configure", { ignoredRepeats: Array.from(this.ignoredRepeats) });
   };
 
+  Checker.prototype.unignoreRepeat = function (value) {
+    this.ignoredRepeats.delete(repeatKey(value));
+    this._dispatch("configure", { ignoredRepeats: Array.from(this.ignoredRepeats) });
+  };
+
   Checker.prototype.ignoreOriginSuggestion = function (word) {
     var lower = spellingKey(word);
     if (lower) {

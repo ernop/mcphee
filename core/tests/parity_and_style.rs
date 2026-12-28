@@ -770,4 +770,28 @@ fn web_and_android_correction_policy_and_dict_isolation_match() {
     assert_eq!(mcphee_core::text::plural_key("jugs"), "jugs");
     assert_eq!(mcphee_core::text::plural_key("yaks"), "yaks");
     assert_eq!(mcphee_core::text::plural_key("apples"), "apple");
+
+    // 6. Custom words and host extraWords are accepted as spelling but NOT silently
+    // exempt from repetition unless explicitly approved via ignored_repeats / repeat_exempt_words.
+    engine.custom_words.insert("quuxology".into());
+    engine.extra_words.insert("blorfington".into());
+    let sample = "We studied quuxology yesterday, met blorfington at noon, reviewed quuxology again, and called blorfington later.";
+    let issues = engine.analyze_web(sample, &AnalyzeOpts::default()).unwrap();
+    assert!(!issues.iter().any(|i| i.kind == "word"), "custom/extra words pass spelling");
+    assert!(
+        issues.iter().any(|i| (i.kind == "echo" || i.kind == "obscure") && i.value == "quuxology"),
+        "repeated custom word must be flagged until explicitly approved"
+    );
+    assert!(
+        issues.iter().any(|i| (i.kind == "echo" || i.kind == "obscure") && i.value == "blorfington"),
+        "repeated extra word must be flagged until explicitly approved"
+    );
+    let rep = engine.repetition_report(sample, 3, 25, &AnalyzeOpts::default());
+    assert!(rep.rows.iter().any(|r| r.value == "quuxology"));
+    engine.ignored_repeats.insert("quuxology".into());
+    engine.repeat_exempt_words.insert("blorfington".into());
+    let approved = engine.analyze_web(sample, &AnalyzeOpts::default()).unwrap();
+    assert!(!approved.iter().any(|i| i.kind == "echo" || i.kind == "obscure"));
+    let rep_after = engine.repetition_report(sample, 3, 25, &AnalyzeOpts::default());
+    assert!(!rep_after.rows.iter().any(|r| r.value == "blorfington"));
 }

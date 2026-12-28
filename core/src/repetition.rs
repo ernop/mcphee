@@ -73,8 +73,6 @@ pub fn find_phrase_repetition_issues(
     excluded_bytes: &[(usize, usize)],
     existing_issue_spans: &[(usize, usize)],
     echo_window_words: usize,
-    custom_words: &HashSet<String>,
-    extra_words: &HashSet<String>,
     ignored_repeats: &HashSet<String>,
 ) -> (HashSet<usize>, Vec<RepetitionIssueByte>) {
     let mut covered = HashSet::new();
@@ -87,7 +85,7 @@ pub fn find_phrase_repetition_issues(
     let mut valid = Vec::with_capacity(words.len());
     for w in words {
         let norm = spelling_key(&w.value);
-        let ok = w.cls == "ok" && !custom_words.contains(&norm) && !extra_words.contains(&norm);
+        let ok = w.cls == "ok";
         norms.push(norm);
         valid.push(ok);
     }
@@ -261,8 +259,6 @@ pub fn find_word_repetition_issues<F>(
     echo_window_words: usize,
     echo_common_rank: u32,
     obscure_rank: u32,
-    custom_words: &HashSet<String>,
-    extra_words: &HashSet<String>,
     repeat_exempt: &HashSet<String>,
     not_rare: &HashSet<String>,
     ignored_repeats: &HashSet<String>,
@@ -281,8 +277,6 @@ where
         let pk = plural_key(&n);
         if n.chars().count() < 4
             || spec.stopwords.contains(&n)
-            || custom_words.contains(&n)
-            || extra_words.contains(&n)
             || repeat_exempt.contains(&pk)
             || not_rare.contains(&pk)
             || ignored_repeats.contains(&pk)
@@ -428,8 +422,7 @@ pub fn build_repetition_report<F>(
     limit: usize,
     has_freq: bool,
     obscure_rank: u32,
-    custom_words: &HashSet<String>,
-    extra_words: &HashSet<String>,
+    repeat_exempt: &HashSet<String>,
     not_rare: &HashSet<String>,
     ignored_repeats: &HashSet<String>,
     rank_of: F,
@@ -449,12 +442,9 @@ where
             continue;
         }
         let norm = norm_word(m.as_str());
-        if norm.chars().count() >= min_length
-            && !custom_words.contains(&norm)
-            && !extra_words.contains(&norm)
-        {
+        if norm.chars().count() >= min_length {
             let key = plural_key(&norm);
-            if !ignored_repeats.contains(&key) {
+            if !ignored_repeats.contains(&key) && !repeat_exempt.contains(&key) {
                 let entry = by_key.entry(key).or_insert_with(|| Entry {
                     value: m.as_str().to_string(),
                     indexes: Vec::new(),

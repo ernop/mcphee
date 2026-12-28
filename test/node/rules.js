@@ -64,10 +64,28 @@ async function main() {
   H.ok(sandbox.McPhee.profiles.casual.culture === false, "casual profile excludes culture");
   H.ok(sandbox.McPhee.profiles.strict.sentenceCapitalization === true, "strict includes sentenceCapitalization");
 
-  // --- custom dictionary beats culture ---
+  // --- custom dictionary beats culture, but does NOT silently exempt repetition ---
   checker.addCustomWord("usa");
   H.ok(!checker.analyze("usa is big.").some(i => i.kind === "culture"), "+dict word exempt from culture");
   checker.removeCustomWord("usa");
+
+  checker.addCustomWord("quuxology");
+  const customRep = "We studied quuxology yesterday and quuxology again today.";
+  const customRepIssues = checker.analyze(customRep);
+  H.ok(!customRepIssues.some(i => i.kind === "word"), "+dict custom word is accepted as valid spelling");
+  H.ok(customRepIssues.some(i => (i.kind === "echo" || i.kind === "obscure") && i.value === "quuxology"),
+    "+dict custom word is still flagged when repeated unless explicitly approved");
+  checker.ignoreRepeat("quuxology");
+  H.ok(!checker.analyze(customRep).some(i => i.kind === "echo" || i.kind === "obscure"),
+    "explicit session ignoreRepeat approves repeating custom word for this writing");
+  checker.unignoreRepeat("quuxology");
+  H.ok(checker.analyze(customRep).some(i => (i.kind === "echo" || i.kind === "obscure") && i.value === "quuxology"),
+    "unignoreRepeat restores repetition flagging for custom word");
+  checker.markRepeatExempt("quuxology");
+  H.ok(!checker.analyze(customRep).some(i => i.kind === "echo" || i.kind === "obscure"),
+    "explicit markRepeatExempt approves repeating custom word across sessions");
+  checker.unmarkRepeatExempt("quuxology");
+  checker.removeCustomWord("quuxology");
 
   // --- contractions are stopwords for single-word repetition only ---
   const contractions = checker.analyze("We won't stay here and we won't go there.");

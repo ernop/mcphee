@@ -124,11 +124,15 @@ Design decisions:
   correction — choosing the replacement word is exactly the author's job. The
   tooling's whole duty is *locating* the echo (marks, hover highlight, click to navigate) and
   getting out of the way (dismiss).
-- **Two exemption tiers**: personal-dictionary/extraWords words are
-  permanently exempt (topic vocabulary must be allowed to repeat — an article
-  about leopards says "leopard" fifty times), while `ignoreRepeat(value)` is
-  session-only (deliberate anaphora in one article says nothing about the
-  next). For a phrase, the dismissal key is its exact normalized token
+- **Explicit repetition exemptions (never silent from `+dict`)**: Adding a word
+  to the personal dictionary (`addCustomWord`) or `extraWords` establishes that
+  the spelling is valid without silently exempting it from repetition checks
+  (per `docs/ARCHITECTURE-PRINCIPLES.md`, owner decision 2026-12-27). Repeated
+  custom words stay listed until explicitly approved for this writing use case:
+  `ignoreRepeat(value)` dismisses a word or exact phrase for the current session
+  (deliberate anaphora or topic vocabulary in one piece), while
+  `markRepeatExempt(word)` / `markNotRare(word)` explicitly exempt a word across
+  sessions. For a phrase, the dismissal key is its exact normalized token
   sequence and suppresses the weaker component-word echoes it superseded.
 - Plural/possessive folding is naive (strip `'s`, strip one trailing `s` from
   5+-letter non-`ss` words) — good enough for detection; real stemming would

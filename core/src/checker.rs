@@ -3049,8 +3049,6 @@ impl McPheeEngine {
                 &excluded_bytes,
                 &existing_spans,
                 echo_window_words,
-                &self.custom_words,
-                &self.extra_words,
                 &self.ignored_repeats,
             )
         } else {
@@ -3090,8 +3088,6 @@ impl McPheeEngine {
                 echo_window_words,
                 echo_common_rank,
                 obscure_rank,
-                &self.custom_words,
-                &self.extra_words,
                 &self.repeat_exempt_words,
                 &self.not_rare_words,
                 &self.ignored_repeats,
@@ -4617,8 +4613,7 @@ impl McPheeEngine {
             limit,
             self.freq.is_some(),
             self.obscure_rank,
-            &self.custom_words,
-            &self.extra_words,
+            &self.repeat_exempt_words,
             &self.not_rare_words,
             &self.ignored_repeats,
             |k| self.rank_of(k),

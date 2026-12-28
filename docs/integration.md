@@ -298,15 +298,16 @@ treats it as not being there:
   - the same content word (case-insensitive, possessive-stripped,
     plural-folded) reappears within `echoWindowWords` words (default 50).
     Exempt: words under 4 letters, stopwords, words ranked more common than
-    `echoCommonRank` (default 2000), dictionary and extra words, session
-    dismissals; or
+    `echoCommonRank` (default 2000), explicit `repeatExempt` / `notRare`
+    words, and session `ignoreRepeat` dismissals. Adding a word to the
+    personal dictionary or `extraWords` validates its spelling without
+    silently exempting it from repetition; or
   - any exact sequence of 2+ dictionary-known words reappears within that
     window. Phrase matching is case/apostrophe-insensitive, includes
     function words, and uses no curated phrase list or frequency gate.
     Punctuation, exclusions, misspellings, and other active issues bound a
     phrase. Nested matches collapse to the candidate that explains the most
     repeated text; all full occurrences carry `phraseWords` and are marked.
-    A custom/extra word exempts a phrase containing it, and
     `ignoreRepeat(phrase)` dismisses that exact normalized phrase for the
     session.
 - **obscureRepeat** (green) — a word rarer than `obscureRank` (default
