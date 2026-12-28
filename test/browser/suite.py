@@ -1067,7 +1067,6 @@ def main():
             window.__extStore = store;
         }}""")
         for script_path in (
-            "personalize-spelling-mcphee/vendor/typo/typo.min.js",
             "personalize-spelling-mcphee/mcphee.js",
             "personalize-spelling-mcphee/editable.js",
             "personalize-spelling-mcphee/content.js",
@@ -1208,7 +1207,6 @@ def main():
             window.__ffStore = store;
         }}""")
         for script_path in (
-            "personalize-spelling-mcphee/vendor/typo/typo.min.js",
             "personalize-spelling-mcphee/mcphee.js",
             "personalize-spelling-mcphee/editable.js",
             "personalize-spelling-mcphee/content.js",

@@ -1,5 +1,13 @@
 # McPhee changelog
 
+## 4.0.0 — 2026-12-27
+
+Unify all linguistic analysis into one pure-Rust core crate (`core/mcphee-core`) compiled to WebAssembly (`mcphee_core.wasm`) for browsers and native JNI for Android, eliminating the duplicated JavaScript engine and `typo.min.js`.
+
+- **Canonical Rust engine (`Cargo.toml`, `core/`, `core/tests/parity_and_style.rs`):** Moved Hunspell `.aff`/`.dic` parsing (encoding-aware `SET`, cross-product PFX/SFX, REP, 27-bit mask banded OSA<=2 index), frequency & bigram Viterbi decoding, contextual and region fixes, repetition & phrase echo detection, capitalization style analysis, Anglo-Saxon word origins, lazy etymology thesaurus + inflection, personal-style conformance validation/matching, UTF-8↔UTF-16 span mapping, and optional `harper-core` grammar integration into `mcphee-core`.
+- **Zero-dependency WASM bridge and thin DOM shell (`wasm/`, `mcphee_core.wasm`, `src/03-wasm-bridge.js`, `src/09-chooser-ui.js`, `scripts/build-wasm.sh`, `scripts/build-all.sh`):** Replaced the seven JavaScript linguistic modules (`03-checker.js`, `03b-viterbi.js`, `03c-personal-style.js`, `04-repetition.js`, `05-caps.js`, `09-origins.js`, `09b-thesaurus.js`) and retired `vendor/typo/typo.min.js`. `mcphee.js` is now a thin DOM/storage/sync/overlay/panel/chooser shell calling `mcphee_core.wasm` synchronously after `McPhee.create()`.
+- **Firefox add-on 0.6.0 and host sync (`personalize-spelling-mcphee/`, `scripts/sync-hosts.sh`, `demo.html`):** Updated the MV3 extension manifest (`wasm-unsafe-eval`, `mcphee_core.wasm` web-accessible resource), removed `typo.min.js` from extension injection and host sync, and verified all 13 Node suites and the Chromium/Firefox Playwright browser suite against the WASM core.
+
 ## 3.18.0 — 2026-12-22
 
 Add canonical personal-style schema, punctuated personal-form protection, profile-scoped preferred-form rules, and document consistency checks with shared cross-platform conformance fixtures.

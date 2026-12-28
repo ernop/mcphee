@@ -175,6 +175,7 @@
         if (Object.prototype.hasOwnProperty.call(stored, k)) extStoreCache[k] = stored[k];
       });
       var createOpts = {
+        wasmUrl: api.runtime.getURL("mcphee_core.wasm"),
         affUrl: api.runtime.getURL("vendor/typo/en_US.aff"),
         dicUrl: api.runtime.getURL("vendor/typo/en_US.dic"),
         affUrl2026: api.runtime.getURL("vendor/typo/en_US_2026.aff"),

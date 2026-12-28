@@ -3,7 +3,7 @@
 // granted; clicking the toolbar grants activeTab, which is enough for that tab.
 var api = typeof browser !== "undefined" ? browser : chrome;
 
-var FILES_JS = ["vendor/typo/typo.min.js", "mcphee.js", "editable.js", "content.js"];
+var FILES_JS = ["mcphee.js", "editable.js", "content.js"];
 var FILES_CSS = ["mcphee.css", "page.css"];
 
 function ping(tabId) {

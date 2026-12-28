@@ -1,0 +1,17 @@
+[package]
+name = "mcphee-core"
+version = "4.0.0"
+edition = "2021"
+description = "Canonical pure-Rust engine for personalized-spelling (McPhee): Hunspell, Viterbi phrase decoder, repetition, caps, personal style, origins, thesaurus, and optional Harper grammar."
+
+[dependencies]
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+unicode-normalization = "0.1"
+harper-core = { version = "3.2", default-features = false, features = ["concurrent"], optional = true }
+harper-brill = { version = "3.2", optional = true }
+
+[features]
+default = []
+harper = ["dep:harper-core", "dep:harper-brill"]

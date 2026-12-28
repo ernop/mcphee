@@ -1,16 +1,20 @@
 #!/bin/sh
-# Builds mcphee.js from src/ and copies the library + dictionaries into this
-# folder so the add-on is self-contained (manifest paths must resolve inside
-# the extension root). Run after any src/ or mcphee.css change, then reload
-# in about:debugging.
+# Builds mcphee_core.wasm and mcphee.js, then copies the library + WASM +
+# dictionaries into this folder so the add-on is self-contained (manifest paths
+# must resolve inside the extension root). Run after any core/, wasm/, src/, or
+# mcphee.css change, then reload in about:debugging.
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 DEST="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
+if [ ! -f "$ROOT/mcphee_core.wasm" ]; then
+  sh "$ROOT/scripts/build-wasm.sh"
+fi
 node "$ROOT/scripts/build.js"
 cp "$ROOT/mcphee.js" "$DEST/mcphee.js"
 cp "$ROOT/mcphee.css" "$DEST/mcphee.css"
+cp "$ROOT/mcphee_core.wasm" "$DEST/mcphee_core.wasm"
 mkdir -p "$DEST/vendor/typo" "$DEST/vendor/wordfreq" "$DEST/vendor/names" "$DEST/vendor/etymology"
-cp "$ROOT/vendor/typo/typo.min.js" "$DEST/vendor/typo/"
+rm -f "$DEST/vendor/typo/typo.min.js"
 cp "$ROOT/vendor/typo/en_US.aff" "$DEST/vendor/typo/"
 cp "$ROOT/vendor/typo/en_US.dic" "$DEST/vendor/typo/"
 cp "$ROOT/vendor/typo/en_US_2026.aff" "$DEST/vendor/typo/"

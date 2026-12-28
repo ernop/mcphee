@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "personalized-spelling",
-  "version": "0.5.2",
+  "version": "0.6.0",
   "description": "Apply personalized-spelling to form inputs you allow, with optional hard submit blocking on misspellings. Only those forms are seen or checked.",
   "icons": {
     "32": "icons/icon-32.png",
@@ -24,13 +24,16 @@
   },
   "permissions": ["storage", "activeTab", "scripting"],
   "host_permissions": ["<all_urls>"],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  },
   "background": {
     "scripts": ["background.js"]
   },
   "content_scripts": [
     {
       "matches": ["<all_urls>"],
-      "js": ["vendor/typo/typo.min.js", "mcphee.js", "editable.js", "content.js"],
+      "js": ["mcphee.js", "editable.js", "content.js"],
       "css": ["mcphee.css", "page.css"],
       "run_at": "document_idle"
     }
@@ -39,6 +42,7 @@
     {
       "resources": [
         "mcphee.css",
+        "mcphee_core.wasm",
         "vendor/typo/en_US.aff",
         "vendor/typo/en_US.dic",
         "vendor/typo/en_US_2026.aff",

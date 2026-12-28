@@ -1,8 +1,8 @@
 // Shared harness for the Node analysis-layer tests.
 //
 // What lives here:
-//   - makeSandbox(): a minimal browser-ish VM context with the library and
-//     Typo loaded, localStorage stubbed, fetch served from local files, and
+//   - makeSandbox(): a minimal browser-ish VM context with mcphee.js + Rust WASM
+//     (mcphee_core.wasm), localStorage stubbed, fetch served from local files, and
 //     document.execCommand("insertText") wired for native undo-preserving edits.
 //   - ok/eq/finish: assertion counters with the ok/FAIL output convention.
 //   - Caret notation: tests describe textarea states as plain strings with a
@@ -16,6 +16,7 @@ const vm = require("vm");
 
 const root = path.join(__dirname, "..", "..");
 const read = (p) => fs.readFileSync(path.join(root, p), "utf8");
+const readBytes = (p) => fs.readFileSync(path.join(root, p));
 
 function makeSandbox() {
   const storage = new Map();
@@ -43,6 +44,11 @@ function makeSandbox() {
   };
   const sandbox = {
     console,
+    WebAssembly,
+    TextEncoder,
+    TextDecoder,
+    Uint8Array,
+    ArrayBuffer,
     localStorage: {
       getItem: (k) => (storage.has(k) ? storage.get(k) : null),
       setItem: (k, v) => storage.set(k, String(v)),
@@ -55,11 +61,28 @@ function makeSandbox() {
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
-  vm.runInContext(read("vendor/typo/typo.min.js"), sandbox);
   vm.runInContext(read("mcphee.js"), sandbox);
   sandbox.fetch = (url) => {
-    const rel = String(url).replace(/^.*vendor\//, "vendor/");
-    return Promise.resolve({ ok: true, text: () => Promise.resolve(read(rel)) });
+    const raw = String(url);
+    const rel = raw.includes("vendor/")
+      ? raw.replace(/^.*vendor\//, "vendor/")
+      : raw.replace(/^.*\//, "");
+    const full = path.join(root, rel);
+    if (!fs.existsSync(full)) {
+      return Promise.resolve({
+        ok: false,
+        status: 404,
+        text: () => Promise.resolve(""),
+        arrayBuffer: () => Promise.resolve(new ArrayBuffer(0)),
+      });
+    }
+    const buf = readBytes(rel);
+    return Promise.resolve({
+      ok: true,
+      status: 200,
+      text: () => Promise.resolve(buf.toString("utf8")),
+      arrayBuffer: () => Promise.resolve(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)),
+    });
   };
   sandbox.fakeTextarea = (value, caret) => fakeTextarea(value, caret, doc);
   return sandbox;

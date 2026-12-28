@@ -96,13 +96,19 @@ Technical:
 - [personalize-spelling-mcphee/README.md](personalize-spelling-mcphee/README.md)
   — the unified Firefox add-on (checking, highlighting, and optional
   per-form hard submit blocking): build, load, allow a form, guard submit.
-- `src/` + `scripts/build.js` — modular authoring sources (`01-constants.js`
-  through `09-origins.js`, including `03b-viterbi.js`) concatenated into the
+- `core/` + `wasm/` + `scripts/build-wasm.sh` + `scripts/build-all.sh` — canonical
+  pure-Rust linguistic engine (`mcphee-core`, shared by Web WASM and native Android
+  JNI via optional `harper` feature) and its zero-dependency raw-ABI `wasm32`
+  wrapper (`mcphee-wasm` -> checked-in `mcphee_core.wasm`).
+- `src/` + `scripts/build.js` — thin browser DOM shell (`01-constants.js`,
+  `02-edits.js`, `03-wasm-bridge.js`, `06-overlay.js`, `07-panel.js`,
+  `08-dock-guard.js`, `09-chooser-ui.js`) concatenated into the
   checked-in `mcphee.js` drop-in bundle via `npm run build` (verified by
   `npm test`). `scripts/build-bigrams.py` and `scripts/build-etymology.py`
   regenerate the vendored bigram and word-origin tables offline.
-  `scripts/sync-hosts.sh` copies built drop-in assets verbatim into host
-  directories.
+  `scripts/sync-hosts.sh` copies built drop-in assets (`mcphee.js`, `mcphee.css`,
+  `mcphee_core.wasm`, plus `spec/` and `vendor/`) verbatim into host
+  directories (`--data-only` for native consumers).
 - `test/` — two layers, split by what each can see:
   - `test/node/` — analysis-layer suites in a VM sandbox: rules, exclusion
     zones, caret mapping written in caret notation ("|" marks the caret,

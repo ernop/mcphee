@@ -59,44 +59,33 @@ async function main() {
   H.eq(sw.localFix("happines").text, "happiness",
     "Viterbi single-token pre-gate preserves normal single-word fixes like 'happines'");
 
-  // Typing performance and isolation checks: renderHtml, decodePhraseWindow,
-  // _contextualRank, and typing-word caret spans never trigger Hunspell d.suggest().
-  let suggestCalls = 0;
-  const origSuggest = sw.dict.suggest;
-  const orig2026Suggest = sw.dicts.y2026.suggest;
-  sw.dict.suggest = function () { suggestCalls++; return origSuggest.apply(this, arguments); };
-  sw.dicts.y2026.suggest = function () { suggestCalls++; return orig2026Suggest.apply(this, arguments); };
-  try {
-    const typingSample = "A highly detailed photograph of a cathedral illuminating cobblestones.";
-    for (let i = 1; i <= typingSample.length; i++) {
-      sw.renderHtml(typingSample.slice(0, i), { caret: i, profile: "standard" });
-    }
-    H.eq(suggestCalls, 0, "character-by-character renderHtml never calls Hunspell d.suggest()");
-
-    sw.decodePhraseWindow("illuminatin cobbleston");
-    sw._contextualRank("ot", "going", "sleep", sw._dictsFor());
-    H.eq(suggestCalls, 0, "decodePhraseWindow and _contextualRank never call Hunspell d.suggest()");
-
-    const partialAtCaret = sw.analyze("I am going ot sleep and illuminatin", { caret: 35, profile: "standard" });
-    const earlierFix = partialAtCaret.find((it) => it.value === "ot");
-    H.ok(earlierFix && earlierFix.contextFix && earlierFix.contextFix.to === "to",
-      "analyze({ caret }) keeps Viterbi fixes for completed earlier words");
-    H.ok(!partialAtCaret.some((it) => it.value === "illuminatin"),
-      "analyze({ caret }) suppresses the in-progress word at the caret");
-
-    // Panel suggestion lookup uses the fast bitmask edit-distance-2 index and never calls Hunspell d.suggest().
-    H.ok(sw.suggest("coronagraph", 5).includes("chronograph"),
-      "indexed suggest finds edit-distance-2 match for coronagraph");
-    H.ok(sw.suggest("notifieded", 5).includes("notified"),
-      "indexed suggest finds edit-distance-2 match for notifieded");
-    H.ok(sw.suggest("posssible", 5).includes("possible"),
-      "indexed suggest finds edit-distance-1/2 match for posssible");
-    sw.suggest("fone", 5);
-    H.eq(suggestCalls, 0, "Checker.suggest on real Typo dictionaries never calls Hunspell d.suggest()");
-  } finally {
-    sw.dict.suggest = origSuggest;
-    sw.dicts.y2026.suggest = orig2026Suggest;
+  // Typing performance and isolation checks: character-by-character renderHtml,
+  // decodePhraseWindow, caret suppression, and fast Rust OSA<=2 panel suggestions.
+  const t0 = Date.now();
+  const typingSample = "A highly detailed photograph of a cathedral illuminating cobblestones.";
+  for (let i = 1; i <= typingSample.length; i++) {
+    sw.renderHtml(typingSample.slice(0, i), { caret: i, profile: "standard" });
   }
+  const typingMs = Date.now() - t0;
+  H.ok(typingMs < 1000, `character-by-character renderHtml stays fast in Rust WASM (${typingMs}ms)`);
+
+  sw.decodePhraseWindow("illuminatin cobbleston");
+
+  const partialAtCaret = sw.analyze("I am going ot sleep and illuminatin", { caret: 35, profile: "standard" });
+  const earlierFix = partialAtCaret.find((it) => it.value === "ot");
+  H.ok(earlierFix && earlierFix.contextFix && earlierFix.contextFix.to === "to",
+    "analyze({ caret }) keeps Viterbi fixes for completed earlier words");
+  H.ok(!partialAtCaret.some((it) => it.value === "illuminatin"),
+    "analyze({ caret }) suppresses the in-progress word at the caret");
+
+  // Panel suggestion lookup uses Rust's bitmask edit-distance-2 index directly.
+  H.ok(sw.suggest("coronagraph", 5).includes("chronograph"),
+    "indexed suggest finds edit-distance-2 match for coronagraph");
+  H.ok(sw.suggest("notifieded", 5).includes("notified"),
+    "indexed suggest finds edit-distance-2 match for notifieded");
+  H.ok(sw.suggest("posssible", 5).includes("possible"),
+    "indexed suggest finds edit-distance-1/2 match for posssible");
+  H.ok(sw.suggest("fone", 5).length > 0, "indexed suggest finds suggestions for fone");
 
   // Control-tap stays spelling-only by default (creator decision 2026-11-28):
   // it fixes context-disambiguated misspellings and space slips, but never

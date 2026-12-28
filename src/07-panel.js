@@ -539,7 +539,7 @@
     }
 
     function capsApplyFromReview(value, chosen) {
-      var newText = applyCapsChanges(value, chosen);
+      var newText = self.applyCapsChanges(value, chosen);
       var shifted = new Set();
       capsReview.skipped.forEach(function (offset) {
         var delta = 0;
