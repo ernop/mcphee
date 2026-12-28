@@ -1,0 +1,15 @@
+[package]
+name = "mcphee-typing"
+version = "4.0.0"
+edition = "2021"
+license = "MIT"
+description = "Pure-Rust tap, swipe, meant-word, and personal typing engine sharing mcphee-core."
+
+[lib]
+name = "mcphee_typing"
+path = "src/lib.rs"
+
+[dependencies]
+mcphee-core = { path = "../core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

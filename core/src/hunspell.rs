@@ -622,6 +622,30 @@ impl HunspellDict {
         out
     }
 
+    pub fn for_each_capitalized_only_word<F>(&self, mut emit: F)
+    where
+        F: FnMut(&str, &str),
+    {
+        for (k, disp) in &self.capitalized {
+            if !self.lower_words.contains(k) && !self.no_suggest_lower.contains(k) {
+                emit(k.as_str(), disp.as_str());
+            }
+        }
+    }
+
+    pub fn for_each_suggestable_word<F>(&self, min_len: usize, max_len: usize, mut emit: F)
+    where
+        F: FnMut(&str),
+    {
+        let lo = min_len.max(2);
+        let hi = max_len.min(MAX_INDEX_LEN);
+        for len in lo..=hi {
+            for w in &self.lower_buckets[len] {
+                emit(w.as_str());
+            }
+        }
+    }
+
     /// Batch classification for Android lexicon loading (replaces tens of thousands of per-word JNI calls).
     /// Returns per-word flags bitmask (`1=suggestable, 2=has_cap, 4=no_suggest, 8=has_lower`)
     /// and `(index, capitalized_display)` pairs for words with a capitalized dictionary form.

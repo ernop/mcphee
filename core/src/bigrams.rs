@@ -1,21 +1,31 @@
 use std::collections::HashMap;
 
-/// Parsed `vendor/wordfreq/en-30k.txt` frequency ranks (1-based).
+/// Parsed `vendor/wordfreq/en-30k.txt` frequency ranks (1-based) and ordered word list (0-based).
 #[derive(Debug, Clone, Default)]
 pub struct FreqTable {
+    pub words: Vec<String>,
     pub ranks: HashMap<String, u32>,
 }
 
 impl FreqTable {
     pub fn parse(text: &str) -> Self {
+        let mut words = Vec::with_capacity(30_000);
         let mut ranks = HashMap::with_capacity(32_768);
-        for (idx, line) in text.lines().enumerate() {
+        for line in text.lines() {
             let w = line.trim();
-            if !w.is_empty() {
-                ranks.entry(w.to_string()).or_insert((idx + 1) as u32);
+            if w.is_empty() || w.starts_with('#') {
+                continue;
             }
+            let lower = if w.bytes().all(|b| b.is_ascii() && !b.is_ascii_uppercase()) {
+                w.to_string()
+            } else {
+                w.to_lowercase()
+            };
+            let rank = (words.len() + 1) as u32;
+            words.push(lower.clone());
+            ranks.entry(lower).or_insert(rank);
         }
-        Self { ranks }
+        Self { words, ranks }
     }
 
     #[inline]
@@ -91,8 +101,23 @@ impl BigramTable {
     }
 
     #[inline]
+    pub fn lookup_half_bits(&self, id1: u32, id2: u32) -> Option<u8> {
+        if id1 >= 32_768 || id2 >= 32_768 {
+            return None;
+        }
+        self.map.get(&((id1 << 15) | id2)).copied()
+    }
+
+    #[inline]
     pub fn lookup_bits(&self, id1: u32, id2: u32) -> Option<f64> {
-        self.map.get(&((id1 << 15) | id2)).map(|&q| (q as f64) * 0.5)
+        self.lookup_half_bits(id1, id2).map(|q| (q as f64) * 0.5)
+    }
+
+    #[inline]
+    pub fn iter(&self) -> impl Iterator<Item = (u32, u32, u8)> + '_ {
+        self.map
+            .iter()
+            .map(|(&key, &q)| (key >> 15, key & 0x7FFF, q))
     }
 
     #[inline]

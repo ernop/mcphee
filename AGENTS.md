@@ -96,10 +96,12 @@ Technical:
 - [personalize-spelling-mcphee/README.md](personalize-spelling-mcphee/README.md)
   — the unified Firefox add-on (checking, highlighting, and optional
   per-form hard submit blocking): build, load, allow a form, guard submit.
-- `core/` + `wasm/` + `scripts/build-wasm.sh` + `scripts/build-all.sh` — canonical
-  pure-Rust linguistic engine (`mcphee-core`, shared by Web WASM and native Android
-  JNI via optional `harper` feature) and its zero-dependency raw-ABI `wasm32`
-  wrapper (`mcphee-wasm` -> checked-in `mcphee_core.wasm`).
+- `core/` + `typing/` + `wasm/` + `scripts/build-wasm.sh` + `scripts/build-all.sh` — canonical
+  pure-Rust engines: `mcphee-core` (linguistic checking, Hunspell, frequency/bigrams, style
+  conformance, spacing cleaner, optional `harper` grammar, shared by Web WASM and Android JNI),
+  `mcphee-typing` (pure-Rust tap/swipe/meant-word/personal-model/live-reading/lexicon engine,
+  `wasm32-unknown-unknown`-compatible and consumed by Android via `mcphee-jni`), and
+  `mcphee-wasm` (zero-dependency raw-ABI `wasm32` wrapper -> checked-in `mcphee_core.wasm`).
 - `src/` + `scripts/build.js` — thin browser DOM shell (`01-constants.js`,
   `02-edits.js`, `03-wasm-bridge.js`, `06-overlay.js`, `07-panel.js`,
   `08-dock-guard.js`, `09-chooser-ui.js`) concatenated into the

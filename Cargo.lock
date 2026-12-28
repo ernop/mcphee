@@ -2914,6 +2914,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcphee-typing"
+version = "4.0.0"
+dependencies = [
+ "mcphee-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "mcphee-wasm"
 version = "4.0.0"
 dependencies = [

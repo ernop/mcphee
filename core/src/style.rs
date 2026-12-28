@@ -645,6 +645,9 @@ pub struct PersonalFormIndex {
     pub custom_word_keys: HashSet<String>,
     pub custom_word_display: HashMap<String, String>,
     pub bundle_typos: HashMap<String, String>,
+    exact_protected_by_norm: HashMap<String, String>,
+    punctuated_by_skeleton: HashMap<String, Vec<String>>,
+    punctuated_forms: Vec<String>,
     protected_entries: Vec<IndexedForm>,
     preferred_by_profile: HashMap<String, Vec<IndexedForm>>,
     consistency_by_profile: HashMap<String, Vec<CompiledConsistencyRule>>,
@@ -737,8 +740,27 @@ impl PersonalFormIndex {
             add_protected(&pf.to);
         }
         for sh in &shorthands {
-            if sh.trigger.chars().any(|c| !c.is_ascii_alphanumeric()) {
+            if sh.trigger.chars().any(|c| !c.is_alphanumeric()) {
                 add_protected(&sh.trigger);
+            }
+        }
+        let mut exact_protected_by_norm: HashMap<String, String> =
+            HashMap::with_capacity(prot_order.len());
+        let mut punctuated_forms: Vec<String> = Vec::new();
+        let mut punctuated_by_skeleton: HashMap<String, Vec<String>> = HashMap::new();
+        for key in &prot_order {
+            if let Some(entry) = prot_map.get(key) {
+                exact_protected_by_norm.insert(key.clone(), entry.form.clone());
+                if !is_plain_standard_token(&entry.form) {
+                    punctuated_forms.push(entry.form.clone());
+                    let skel: String = key.chars().filter(|c| c.is_ascii_lowercase()).collect();
+                    if skel.len() >= 2 {
+                        punctuated_by_skeleton
+                            .entry(skel)
+                            .or_default()
+                            .push(entry.form.clone());
+                    }
+                }
             }
         }
         let mut protected_entries: Vec<IndexedForm> = prot_order
@@ -847,6 +869,9 @@ impl PersonalFormIndex {
             custom_word_keys,
             custom_word_display,
             bundle_typos,
+            exact_protected_by_norm,
+            punctuated_by_skeleton,
+            punctuated_forms,
             protected_entries,
             preferred_by_profile,
             consistency_by_profile,
@@ -854,9 +879,93 @@ impl PersonalFormIndex {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.protected_entries.is_empty()
+        self.exact_protected_by_norm.is_empty()
             && self.preferred_forms.is_empty()
             && self.consistency_rules.is_empty()
+            && self.shorthands.is_empty()
+    }
+
+    /// Exact canonical form if `raw_word` matches a registered protected personal form (handles `'`/`’`).
+    pub fn exact_protected_display(&self, raw_word: &str) -> Option<&str> {
+        let norm = style_norm(raw_word);
+        if norm.is_empty() {
+            None
+        } else {
+            self.exact_protected_by_norm.get(&norm).map(String::as_str)
+        }
+    }
+
+    /// Returns punctuated personal forms (e.g. `w/o`, `to'`) matching a pure-letter skeleton (`wo`, `to`).
+    pub fn punctuated_forms_for_skeleton(&self, letter_skeleton_lower: &str) -> &[String] {
+        self.punctuated_by_skeleton
+            .get(letter_skeleton_lower)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    /// All punctuated protected forms (e.g. `to'`, `w/`, `w/o`) for merged-key & prefix decoding.
+    pub fn punctuated_protected_forms(&self) -> &[String] {
+        &self.punctuated_forms
+    }
+
+    /// Returns shorthands matching `prefix` in `profile`.
+    pub fn match_shorthands(
+        &self,
+        prefix: &str,
+        profile: &str,
+        allow_private: bool,
+        limit: usize,
+    ) -> Vec<&PersonalShorthandRule> {
+        let key = style_norm(prefix);
+        let prof = profile.to_ascii_lowercase();
+        if key.chars().count() < 2 || limit == 0 || self.shorthands.is_empty() {
+            return Vec::new();
+        }
+        let mut matched: Vec<(&PersonalShorthandRule, String)> = self
+            .shorthands
+            .iter()
+            .filter_map(|sh| {
+                if (!allow_private && sh.is_private)
+                    || !normalize_profiles(&sh.profiles).iter().any(|p| p == &prof)
+                {
+                    return None;
+                }
+                let trig = style_norm(&sh.trigger);
+                if trig.starts_with(&key) {
+                    Some((sh, trig))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        matched.sort_by(|(a, a_trig), (b, b_trig)| {
+            (b_trig == &key)
+                .cmp(&(a_trig == &key))
+                .then_with(|| b.pinned.cmp(&a.pinned))
+                .then_with(|| a.trigger.chars().count().cmp(&b.trigger.chars().count()))
+                .then_with(|| a_trig.cmp(b_trig))
+        });
+        matched.into_iter().take(limit).map(|(sh, _)| sh).collect()
+    }
+
+    /// Exact opt-in `activation == "auto"` shorthand expansion for `raw_word` in `profile`, or None.
+    pub fn auto_shorthand_for_exact(
+        &self,
+        raw_word: &str,
+        profile: &str,
+        allow_private: bool,
+    ) -> Option<&PersonalShorthandRule> {
+        let key = style_norm(raw_word);
+        let prof = profile.to_ascii_lowercase();
+        if key.chars().count() < 2 || self.shorthands.is_empty() {
+            return None;
+        }
+        self.shorthands.iter().find(|sh| {
+            sh.activation == "auto"
+                && (allow_private || !sh.is_private)
+                && style_norm(&sh.trigger) == key
+                && normalize_profiles(&sh.profiles).iter().any(|p| p == &prof)
+        })
     }
 
     /// Returns protected spans in UTF-8 byte offsets.

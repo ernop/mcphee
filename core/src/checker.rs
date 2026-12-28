@@ -379,8 +379,8 @@ pub struct McPheeEngine {
     pub spec: McPheeSpec,
     pub primary_dict: Option<Arc<HunspellDict>>,
     pub dict_2026: Option<Arc<HunspellDict>>,
-    pub freq: Option<FreqTable>,
-    pub bigrams: Option<BigramTable>,
+    pub freq: Option<Arc<FreqTable>>,
+    pub bigrams: Option<Arc<BigramTable>>,
     pub common_names_exact: HashSet<String>,
     pub common_names_by_lower: HashMap<String, String>,
     pub origins: Option<OriginsData>,
@@ -480,12 +480,36 @@ impl McPheeEngine {
         self.dict_2026 = Some(dict);
     }
 
+    pub fn set_freq(&mut self, freq: Arc<FreqTable>) {
+        self.freq = Some(freq);
+    }
+
+    pub fn set_bigrams(&mut self, bigrams: Arc<BigramTable>) {
+        self.bigrams = Some(bigrams);
+    }
+
     pub fn load_freq_text(&mut self, text: &str) {
-        self.freq = Some(FreqTable::parse(text));
+        self.freq = Some(Arc::new(FreqTable::parse(text)));
     }
 
     pub fn load_bigrams_text(&mut self, text: &str) {
-        self.bigrams = Some(BigramTable::parse(text));
+        self.bigrams = Some(Arc::new(BigramTable::parse(text)));
+    }
+
+    pub fn load_names_slice(&mut self, names: &[String]) {
+        self.common_names_exact.clear();
+        self.common_names_by_lower.clear();
+        for s in names {
+            let s = s.trim();
+            if s.is_empty() || s.starts_with('#') {
+                continue;
+            }
+            self.common_names_exact.insert(s.to_string());
+            let low = spelling_key(s);
+            self.common_names_by_lower
+                .entry(low)
+                .or_insert_with(|| s.to_string());
+        }
     }
 
     pub fn load_names_text(&mut self, text: &str) {

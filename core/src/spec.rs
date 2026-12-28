@@ -1,6 +1,7 @@
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 
 pub const DEFAULT_RULES_JSON: &str = include_str!("../../spec/rules.json");
 pub const DEFAULT_VOCABULARY_JSON: &str = include_str!("../../spec/vocabulary.json");
@@ -137,6 +138,12 @@ pub struct VocabularySpecRaw {
     pub short_acronyms: Vec<String>,
     #[serde(default)]
     pub words: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    pub excluded: Vec<String>,
+    #[serde(default)]
+    pub editorial: Vec<String>,
+    #[serde(default)]
+    pub extra_typos: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -151,6 +158,7 @@ pub struct McPheeSpec {
     pub culture_allcaps: HashMap<String, String>,
     pub culture_words: HashSet<String>,
     pub stopwords: HashSet<String>,
+    pub contractions: Vec<ContractionEntry>,
     pub contraction_freq_rank: HashMap<String, u32>,
     pub common_typos: HashMap<String, String>,
     pub non_terminal_abbrevs: HashSet<String>,
@@ -159,15 +167,39 @@ pub struct McPheeSpec {
     pub qwerty_pos: HashMap<u8, (f64, f64)>,
     pub core_exclusion_regexes: Vec<Regex>,
     pub web_exclusion_regexes: Vec<Regex>,
+    pub vocab_ranked: HashMap<String, u32>,
+    pub vocab_short_words: HashSet<String>,
+    pub vocab_short_acronyms: HashMap<String, String>,
+    pub vocab_display_by_lower: HashMap<String, String>,
+    pub vocab_excluded: HashSet<String>,
+    pub vocab_editorial: HashSet<String>,
+    pub vocab_extra_typos: HashSet<String>,
     pub vocab_lower: HashSet<String>,
     pub vocab_cased: HashMap<String, String>,
     pub vocab_cased_exact: HashSet<String>,
 }
 
 impl McPheeSpec {
+    pub fn default_spec() -> &'static Self {
+        static DEFAULT: OnceLock<McPheeSpec> = OnceLock::new();
+        DEFAULT.get_or_init(Self::load_default)
+    }
+
     pub fn load_default() -> Self {
         Self::from_json(DEFAULT_RULES_JSON, DEFAULT_VOCABULARY_JSON)
             .expect("embedded spec/rules.json and spec/vocabulary.json must be valid")
+    }
+
+    pub fn core_exclusion_byte_ranges(&self, text: &str) -> Vec<(usize, usize)> {
+        let mut ranges = Vec::new();
+        for re in &self.core_exclusion_regexes {
+            for m in re.find_iter(text) {
+                if m.start() < m.end() {
+                    ranges.push((m.start(), m.end()));
+                }
+            }
+        }
+        crate::text::merge_ranges(ranges)
     }
 
     pub fn from_json(rules_json: &str, vocab_json: &str) -> Result<Self, String> {
@@ -190,19 +222,25 @@ impl McPheeSpec {
 
         let mut core_exclusion_regexes = Vec::with_capacity(raw.non_prose_exclusions.core.len());
         for pat in &raw.non_prose_exclusions.core {
+            let expanded = js_pattern(pat)
+                .map_err(|e| format!("Invalid core exclusion regex '{pat}': {e}"))?;
             core_exclusion_regexes.push(
-                Regex::new(&format!("(?i){pat}"))
+                Regex::new(&expanded)
                     .map_err(|e| format!("Invalid core exclusion regex '{pat}': {e}"))?,
             );
         }
         let mut web_exclusion_regexes = core_exclusion_regexes.clone();
         for pat in &raw.non_prose_exclusions.web_social {
+            let expanded = pat.replace("\\s", JS_WHITESPACE);
             web_exclusion_regexes.push(
-                Regex::new(&format!("(?i){pat}"))
+                Regex::new(&format!("(?i){expanded}"))
                     .map_err(|e| format!("Invalid webSocial exclusion regex '{pat}': {e}"))?,
             );
         }
 
+        let mut vocab_short_words = HashSet::new();
+        let mut vocab_short_acronyms = HashMap::new();
+        let mut vocab_display_by_lower = HashMap::new();
         let mut vocab_lower = HashSet::new();
         let mut vocab_cased = HashMap::new();
         let mut vocab_cased_exact = HashSet::new();
@@ -211,10 +249,13 @@ impl McPheeSpec {
             vocab_lower.insert(k.clone());
         }
         for s in vocab.short_words {
+            vocab_short_words.insert(s.clone());
             vocab_lower.insert(s);
         }
         for ac in vocab.short_acronyms {
             let low = ac.to_ascii_lowercase();
+            vocab_short_acronyms.insert(low.clone(), ac.clone());
+            vocab_display_by_lower.insert(low.clone(), ac.clone());
             if !vocab_lower.contains(&low) {
                 vocab_cased.insert(low, ac.clone());
                 vocab_cased_exact.insert(ac);
@@ -223,6 +264,7 @@ impl McPheeSpec {
         for list in vocab.words.values() {
             for disp in list {
                 let low = disp.to_lowercase();
+                vocab_display_by_lower.insert(low.clone(), disp.clone());
                 if *disp == low {
                     vocab_lower.insert(low);
                 } else {
@@ -249,6 +291,7 @@ impl McPheeSpec {
             culture_allcaps: raw.culture_allcaps,
             culture_words: raw.culture_words.into_iter().collect(),
             stopwords: raw.stopwords.into_iter().collect(),
+            contractions: raw.contractions,
             contraction_freq_rank,
             common_typos: raw.common_typos,
             non_terminal_abbrevs: raw.non_terminal_abbreviations.into_iter().collect(),
@@ -257,6 +300,13 @@ impl McPheeSpec {
             qwerty_pos,
             core_exclusion_regexes,
             web_exclusion_regexes,
+            vocab_ranked: vocab.ranked,
+            vocab_short_words,
+            vocab_short_acronyms,
+            vocab_display_by_lower,
+            vocab_excluded: vocab.excluded.into_iter().collect(),
+            vocab_editorial: vocab.editorial.into_iter().collect(),
+            vocab_extra_typos: vocab.extra_typos.into_iter().collect(),
             vocab_lower,
             vocab_cased,
             vocab_cased_exact,
@@ -418,9 +468,118 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+/// JavaScript's `\s` character set in Rust regex syntax (ECMA-262 WhiteSpace + LineTerminator).
+pub const JS_WHITESPACE: &str =
+    r"\t\n\x0b\x0c\r \u{00a0}\u{1680}\u{2000}-\u{200a}\u{2028}\u{2029}\u{202f}\u{205f}\u{3000}\u{feff}";
+
+/// Translates a spec pattern written for JavaScript `new RegExp(pattern, "gi")` into an exact
+/// Rust `regex` pattern: `\s` becomes `JS_WHITESPACE`, ASCII letters expand to `[aA]` (no
+/// Unicode `ſ`/`K` folding), and unsupported escapes/ranges fail loudly.
+pub fn js_pattern(pattern: &str) -> Result<String, String> {
+    let fail = |what: &str| Err(format!("SPEC_PATTERN_NEEDS_SPELLING_OUT {what} in {pattern}"));
+    let is_ascii_letter = |c: char| c.is_ascii_alphabetic();
+    let other_case = |c: char| {
+        if c.is_ascii_uppercase() {
+            c.to_ascii_lowercase()
+        } else {
+            c.to_ascii_uppercase()
+        }
+    };
+    let chars: Vec<char> = pattern.chars().collect();
+    let n = chars.len();
+    let mut out = String::with_capacity(pattern.len() + 64);
+    let mut in_class = false;
+    let mut i = 0usize;
+    while i < n {
+        let c = chars[i];
+        if c == '\\' {
+            if i + 1 == n {
+                return fail("a trailing backslash");
+            }
+            let e = chars[i + 1];
+            match e {
+                's' => {
+                    if in_class {
+                        out.push_str(JS_WHITESPACE);
+                    } else {
+                        out.push('[');
+                        out.push_str(JS_WHITESPACE);
+                        out.push(']');
+                    }
+                }
+                'v' => out.push_str(r"\x0b"),
+                'f' => out.push_str(r"\x0c"),
+                't' | 'n' | 'r' => {
+                    out.push('\\');
+                    out.push(e);
+                }
+                _ if (e as u32) < 128 && e.is_ascii_alphanumeric() => {
+                    return fail(&format!("\\{e}"));
+                }
+                _ => {
+                    out.push('\\');
+                    out.push(e);
+                }
+            }
+            i += 2;
+            continue;
+        }
+        if (c as u32) >= 128 && c.is_alphabetic() {
+            return fail(&format!("'{c}'"));
+        }
+        if in_class {
+            let ranged = i + 2 < n && chars[i + 1] == '-' && chars[i + 2] != ']';
+            if c == ']' {
+                in_class = false;
+                out.push(c);
+            } else if ranged && (is_ascii_letter(c) || is_ascii_letter(chars[i + 2])) {
+                let hi = chars[i + 2];
+                if !(is_ascii_letter(c)
+                    && is_ascii_letter(hi)
+                    && c.is_ascii_uppercase() == hi.is_ascii_uppercase()
+                    && c <= hi)
+                {
+                    return fail(&format!("the range {c}-{hi}"));
+                }
+                out.push(c);
+                out.push('-');
+                out.push(hi);
+                out.push(other_case(c));
+                out.push('-');
+                out.push(other_case(hi));
+                i += 3;
+                continue;
+            } else if is_ascii_letter(c) {
+                out.push(c);
+                out.push(other_case(c));
+            } else {
+                out.push(c);
+            }
+        } else if c == '[' {
+            in_class = true;
+            out.push(c);
+        } else if c == '('
+            && i + 1 < n
+            && chars[i + 1] == '?'
+            && !(i + 2 < n && chars[i + 2] == ':')
+        {
+            return fail("a named or flagged group");
+        } else if is_ascii_letter(c) {
+            out.push('[');
+            out.push(c);
+            out.push(other_case(c));
+            out.push(']');
+        } else {
+            out.push(c);
+        }
+        i += 1;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{sha256_hex, McPheeSpec};
+    use super::{js_pattern, sha256_hex, McPheeSpec, JS_WHITESPACE};
 
     #[test]
     fn sha256_matches_fips_vector() {
@@ -439,5 +598,46 @@ mod tests {
         let _ = spec.origin_stem_candidates("ab1\u{1000}s");
         assert!(spec.origin_stem_candidates("running").contains(&"run".to_string()));
         assert!(spec.origin_stem_candidates("丸丸丸ing").contains(&"丸丸".to_string()));
+    }
+
+    #[test]
+    fn a_link_ends_at_each_js_space_and_not_non_js_spaces() {
+        let spec = McPheeSpec::default_spec();
+        for space in [' ', '\t', '\u{000b}', '\u{00a0}', '\u{2009}', '\u{2028}', '\u{3000}', '\u{feff}'] {
+            let s = format!("see https://x.example/a{space}now");
+            let ranges = spec.core_exclusion_byte_ranges(&s);
+            assert_eq!(ranges.len(), 1, "space U+{:04X}", space as u32);
+            assert_eq!(&s[ranges[0].0..ranges[0].1], "https://x.example/a");
+        }
+        for other in ['\u{001c}', '\u{0085}', '\u{200b}'] {
+            let s = format!("see https://x.example/a{other}now");
+            let ranges = spec.core_exclusion_byte_ranges(&s);
+            assert_eq!(ranges.len(), 1, "other U+{:04X}", other as u32);
+            assert_eq!(&s[ranges[0].0..ranges[0].1], format!("https://x.example/a{other}now"));
+        }
+    }
+
+    #[test]
+    fn ascii_case_matching_does_not_fold_non_ascii_letters() {
+        let spec = McPheeSpec::default_spec();
+        let s1 = "see HTTPS://X.example/a now";
+        let r1 = spec.core_exclusion_byte_ranges(s1);
+        assert_eq!(&s1[r1[0].0..r1[0].1], "HTTPS://X.example/a");
+        let s2 = "mail a@b.Co ok";
+        let r2 = spec.core_exclusion_byte_ranges(s2);
+        assert_eq!(&s2[r2[0].0..r2[0].1], "a@b.Co");
+        assert!(spec.core_exclusion_byte_ranges("see http\u{017f}://x.example/a now").is_empty());
+        assert!(spec.core_exclusion_byte_ranges("mail a@b.\u{212a}o ok").is_empty());
+    }
+
+    #[test]
+    fn js_pattern_expands_or_fails_loudly() {
+        assert_eq!(js_pattern(r"[^\s<>()]").unwrap(), format!("[^{JS_WHITESPACE}<>()]"));
+        assert_eq!(js_pattern(r"a\sb").unwrap(), format!("[aA][{JS_WHITESPACE}][bB]"));
+        assert_eq!(js_pattern("[A-Z0-9.-]").unwrap(), "[A-Za-z0-9.-]");
+        assert_eq!(js_pattern(r"\v\.").unwrap(), r"\x0b\.");
+        for pat in [r"[@#][\w']+", r"\d", "[0-z]", "\u{00e9}", "(?<n>a)", "(?i)a"] {
+            assert!(js_pattern(pat).is_err(), "expected failure for {pat}");
+        }
     }
 }

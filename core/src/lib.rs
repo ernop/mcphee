@@ -7,6 +7,7 @@ pub mod harper;
 pub mod hunspell;
 pub mod origins;
 pub mod repetition;
+pub mod space_cleaner;
 pub mod spec;
 pub mod style;
 pub mod text;

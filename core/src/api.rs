@@ -66,7 +66,7 @@ pub fn load_text_asset(engine: &mut McPheeEngine, kind: &str, data: &[u8]) -> Re
             if count == 0 {
                 return Err("Frequency asset parsed 0 words".to_string());
             }
-            engine.freq = Some(tbl);
+            engine.freq = Some(std::sync::Arc::new(tbl));
             Ok(json!({ "loaded": "freq", "count": count }))
         }
         "bigrams" => {
@@ -75,7 +75,7 @@ pub fn load_text_asset(engine: &mut McPheeEngine, kind: &str, data: &[u8]) -> Re
             if count == 0 {
                 return Err("Bigrams asset parsed 0 pairs".to_string());
             }
-            engine.bigrams = Some(tbl);
+            engine.bigrams = Some(std::sync::Arc::new(tbl));
             Ok(json!({ "loaded": "bigrams", "count": count }))
         }
         "names" => {
@@ -266,6 +266,62 @@ fn dispatch_stateless_inner(cmd: &str, args: Value) -> Result<Option<Value>, Str
             let observed = args.get("observed").and_then(Value::as_str).unwrap_or("");
             let replacement = args.get("replacement").and_then(Value::as_str).unwrap_or("");
             Ok(Some(Value::String(preserve_style_case(observed, replacement))))
+        }
+        "spaceClean" => {
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+            let res = crate::space_cleaner::clean_spaces(text);
+            serde_json::to_value(res).map(Some).map_err(|e| e.to_string())
+        }
+        "coreExclusionSpans" => {
+            let text = args.get("text").and_then(Value::as_str).unwrap_or("");
+            let mapper = SpanMapper::new(text);
+            let spans: Vec<[usize; 2]> = crate::spec::McPheeSpec::default_spec()
+                .core_exclusion_byte_ranges(text)
+                .into_iter()
+                .map(|(s, e)| [mapper.byte_to_u16(s), mapper.byte_to_u16(e)])
+                .collect();
+            serde_json::to_value(spans).map(Some).map_err(|e| e.to_string())
+        }
+        "specStopwords" => {
+            let spec = crate::spec::McPheeSpec::default_spec();
+            let mut words: Vec<&str> = spec.stopwords.iter().map(String::as_str).collect();
+            words.sort_unstable();
+            serde_json::to_value(words).map(Some).map_err(|e| e.to_string())
+        }
+        "specVersion" => {
+            let spec = crate::spec::McPheeSpec::default_spec();
+            Ok(Some(Value::String(spec.version.clone())))
+        }
+        "specVocab" => {
+            let spec = crate::spec::McPheeSpec::default_spec();
+            let mut web_typos: Vec<&str> = spec
+                .common_typos
+                .keys()
+                .map(String::as_str)
+                .chain(spec.vocab_extra_typos.iter().map(String::as_str))
+                .chain(spec.vocab_excluded.iter().map(String::as_str))
+                .collect();
+            web_typos.sort_unstable();
+            web_typos.dedup();
+            let contractions: Vec<Value> = spec
+                .contractions
+                .iter()
+                .map(|c| {
+                    json!({
+                        "display": c.display,
+                        "lower": c.display.to_ascii_lowercase(),
+                        "letters": c.letters,
+                        "rank": c.rank,
+                    })
+                })
+                .collect();
+            Ok(Some(json!({
+                "version": spec.version,
+                "displayByLower": spec.vocab_display_by_lower,
+                "shortAcronymsByLower": spec.vocab_short_acronyms,
+                "webTypoTokens": web_typos,
+                "contractions": contractions,
+            })))
         }
         _ => Ok(None),
     }
