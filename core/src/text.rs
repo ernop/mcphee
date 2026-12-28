@@ -59,7 +59,7 @@ pub fn norm_word(word: &str) -> String {
 
 #[inline]
 pub fn plural_key(norm: &str) -> String {
-    if norm.len() > 4 && norm.ends_with('s') && !norm.ends_with("ss") {
+    if norm.chars().count() > 4 && norm.ends_with('s') && !norm.ends_with("ss") {
         norm[..norm.len() - 1].to_string()
     } else {
         norm.to_string()
@@ -252,7 +252,9 @@ pub fn polish_pronoun_i(phrase: &str) -> String {
 }
 
 pub fn is_stray_single_letter(word: &str) -> bool {
-    word.len() == 1 && !matches!(word, "a" | "A" | "i" | "I")
+    word.len() == 1
+        && word.as_bytes()[0].is_ascii_alphabetic()
+        && !matches!(word, "a" | "A" | "i" | "I")
 }
 
 /// Optimal-string-alignment distance capped at 3 (matches JS `editDistance`).

@@ -116,8 +116,8 @@ fn default_warn_mixed() -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PersonalStyleBundle {
-    #[serde(default = "default_schema_version")]
-    pub schema_version: i32,
+    #[serde(default)]
+    pub schema_version: Option<i32>,
     #[serde(default)]
     pub exported_at_ms: i64,
     #[serde(default)]
@@ -132,14 +132,10 @@ pub struct PersonalStyleBundle {
     pub consistency_rules: Vec<ConsistencyRule>,
 }
 
-fn default_schema_version() -> i32 {
-    1
-}
-
 impl Default for PersonalStyleBundle {
     fn default() -> Self {
         Self {
-            schema_version: 1,
+            schema_version: Some(1),
             exported_at_ms: 0,
             custom_words: Vec::new(),
             personal_typos: Vec::new(),
@@ -228,12 +224,22 @@ pub fn normalize_profiles(profiles: &[String]) -> Vec<String> {
 
 pub fn validate_personal_style(bundle: &PersonalStyleBundle) -> StyleValidationResult {
     let mut errors = Vec::new();
-    if bundle.schema_version != 1 {
-        errors.push(StyleValidationError {
-            code: "UNSUPPORTED_SCHEMA".to_string(),
-            message: format!("Unsupported schemaVersion: {}", bundle.schema_version),
-            id: None,
-        });
+    match bundle.schema_version {
+        Some(1) => {}
+        Some(v) => {
+            errors.push(StyleValidationError {
+                code: "UNSUPPORTED_SCHEMA".to_string(),
+                message: format!("Unsupported schemaVersion: {v}"),
+                id: None,
+            });
+        }
+        None => {
+            errors.push(StyleValidationError {
+                code: "UNSUPPORTED_SCHEMA".to_string(),
+                message: "Missing required schemaVersion (expected 1).".to_string(),
+                id: None,
+            });
+        }
     }
 
     let mut shorthand_by_profile: HashMap<String, String> = HashMap::new();
@@ -463,20 +469,16 @@ pub fn preserve_style_case(observed: &str, replacement: &str) -> String {
     if observed.is_empty() || replacement.is_empty() {
         return replacement.to_string();
     }
-    let rep_has_upper = replacement.bytes().any(|b| b.is_ascii_uppercase());
-    let rep_has_lower = replacement.bytes().any(|b| b.is_ascii_lowercase());
+    let rep_has_upper = replacement.chars().any(char::is_uppercase);
+    let rep_has_lower = replacement.chars().any(char::is_lowercase);
     if rep_has_upper && rep_has_lower {
         return replacement.to_string();
     }
-    let obs_letters: Vec<u8> = observed
-        .bytes()
-        .filter(|b| b.is_ascii_alphabetic())
-        .collect();
-    if obs_letters.len() >= 2 && obs_letters.iter().all(|b| b.is_ascii_uppercase()) && !rep_has_upper
-    {
+    let obs_letters: Vec<char> = observed.chars().filter(|c| c.is_alphabetic()).collect();
+    if obs_letters.len() >= 2 && obs_letters.iter().all(|c| c.is_uppercase()) && !rep_has_upper {
         return replacement.to_uppercase();
     }
-    if observed.as_bytes()[0].is_ascii_uppercase() && !rep_has_upper {
+    if observed.chars().next().map_or(false, char::is_uppercase) && !rep_has_upper {
         let mut chars = replacement.chars();
         if let Some(first) = chars.next() {
             let mut out = String::with_capacity(replacement.len());
@@ -501,57 +503,78 @@ struct IndexedForm {
 }
 
 #[derive(Debug, Clone)]
-struct MatchedSpan {
+struct CompiledConsistencyRule {
+    rule_id: String,
+    name: String,
+    mode: String,
+    preferred_norm: Option<String>,
+    preferred_form: Option<String>,
+    variants: Vec<IndexedForm>,
+}
+
+#[derive(Debug, Clone)]
+struct MatchedSpan<'a> {
     start: usize,
     end: usize,
     text: String,
-    entry: IndexedForm,
+    entry: &'a IndexedForm,
 }
 
 #[inline]
-fn is_ascii_word_char(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || ch == '_'
+fn is_unicode_word_char(ch: char) -> bool {
+    ch.is_alphanumeric()
+        || ch == '_'
+        || unicode_normalization::char::canonical_combining_class(ch) != 0
 }
 
 fn ranges_overlap(list: &[(usize, usize)], start: usize, end: usize) -> bool {
     list.iter().any(|&(s, e)| s < end && e > start)
 }
 
-fn match_forms_boundary_aware(
-    text: &str,
-    forms: &[IndexedForm],
-    skip_ranges: &[(usize, usize)],
-) -> Vec<MatchedSpan> {
-    let mut sorted = forms.to_vec();
-    sorted.sort_by(|a, b| {
+fn sort_indexed_forms(forms: &mut [IndexedForm]) {
+    forms.sort_by(|a, b| {
         b.norm_chars
             .len()
             .cmp(&a.norm_chars.len())
             .then_with(|| a.norm.cmp(&b.norm))
     });
+}
 
-    let mut orig_chars: Vec<char> = Vec::with_capacity(text.len());
-    let mut lookup_chars: Vec<char> = Vec::with_capacity(text.len());
-    let mut char_bytes: Vec<usize> = Vec::with_capacity(text.len() + 1);
-    for (b_idx, ch) in text.char_indices() {
-        char_bytes.push(b_idx);
-        orig_chars.push(ch);
-        let lc = if ch.is_ascii_uppercase() {
-            ch.to_ascii_lowercase()
-        } else if ch == '\u{2019}' {
-            '\''
-        } else {
-            ch
-        };
-        lookup_chars.push(lc);
+fn match_forms_boundary_aware<'a>(
+    text: &str,
+    sorted_forms: &'a [IndexedForm],
+    skip_ranges: &[(usize, usize)],
+) -> Vec<MatchedSpan<'a>> {
+    if text.is_empty() || sorted_forms.is_empty() {
+        return Vec::new();
     }
-    char_bytes.push(text.len());
-    let n = orig_chars.len();
+
+    let mut lookup_chars: Vec<char> = Vec::with_capacity(text.len());
+    let mut lookup_byte_spans: Vec<(usize, usize)> = Vec::with_capacity(text.len());
+    for (b_idx, ch) in text.char_indices() {
+        let span = (b_idx, b_idx + ch.len_utf8());
+        if ch.is_ascii_uppercase() {
+            lookup_chars.push(ch.to_ascii_lowercase());
+            lookup_byte_spans.push(span);
+        } else if ch == '\u{2019}' {
+            lookup_chars.push('\'');
+            lookup_byte_spans.push(span);
+        } else if ch.is_ascii() {
+            lookup_chars.push(ch);
+            lookup_byte_spans.push(span);
+        } else {
+            for lc in ch.to_lowercase() {
+                lookup_chars.push(lc);
+                lookup_byte_spans.push(span);
+            }
+        }
+    }
+    let n = lookup_chars.len();
 
     let mut occupied: Vec<(usize, usize)> = Vec::new();
-    let mut matches: Vec<MatchedSpan> = Vec::new();
+    let mut matches: Vec<MatchedSpan<'a>> = Vec::new();
 
-    for entry in &sorted {
+    for entry in sorted_forms {
         let needle = &entry.norm_chars;
         let len = needle.len();
         if len == 0 || len > n {
@@ -561,33 +584,38 @@ fn match_forms_boundary_aware(
         while idx <= n - len {
             if lookup_chars[idx..idx + len] == needle[..] {
                 let end_c = idx + len;
-                let start_b = char_bytes[idx];
-                let end_b = char_bytes[end_c];
-                let mut ok = !ranges_overlap(skip_ranges, start_b, end_b)
+                // Do not split inside a 1-to-many Unicode lowercase expansion.
+                let start_b = lookup_byte_spans[idx].0;
+                let end_b = lookup_byte_spans[end_c - 1].1;
+                let mut ok = (idx == 0 || lookup_byte_spans[idx - 1].0 != start_b)
+                    && (end_c == n || lookup_byte_spans[end_c].1 != end_b)
+                    && !ranges_overlap(skip_ranges, start_b, end_b)
                     && !ranges_overlap(&occupied, start_b, end_b);
 
-                if ok && idx > 0 {
-                    let prev = orig_chars[idx - 1];
-                    if is_ascii_word_char(prev) {
-                        ok = false;
-                    } else if needle[0] != '/' && prev == '/' {
-                        ok = false;
-                    } else if needle[len - 1] == '\'' && (prev == '\'' || prev == '\u{2018}') {
-                        ok = false;
+                if ok && start_b > 0 {
+                    if let Some(prev) = text[..start_b].chars().next_back() {
+                        if is_unicode_word_char(prev) {
+                            ok = false;
+                        } else if needle[0] != '/' && prev == '/' {
+                            ok = false;
+                        } else if needle[len - 1] == '\'' && (prev == '\'' || prev == '\u{2018}') {
+                            ok = false;
+                        }
                     }
                 }
-                if ok && end_c < n {
-                    let next = orig_chars[end_c];
-                    if is_ascii_word_char(next) {
-                        ok = false;
-                    } else if needle[len - 1] == '/' && next == '/' {
-                        ok = false;
-                    } else if needle[len - 1] != '\''
-                        && (next == '\'' || next == '\u{2019}')
-                        && end_c + 1 < n
-                        && is_ascii_word_char(orig_chars[end_c + 1])
-                    {
-                        ok = false;
+                if ok && end_b < text.len() {
+                    let mut after = text[end_b..].chars();
+                    if let Some(next) = after.next() {
+                        if is_unicode_word_char(next) {
+                            ok = false;
+                        } else if needle[len - 1] == '/' && next == '/' {
+                            ok = false;
+                        } else if needle[len - 1] != '\''
+                            && (next == '\'' || next == '\u{2019}')
+                            && after.next().map_or(false, is_unicode_word_char)
+                        {
+                            ok = false;
+                        }
                     }
                 }
                 if ok {
@@ -596,7 +624,7 @@ fn match_forms_boundary_aware(
                         start: start_b,
                         end: end_b,
                         text: text[start_b..end_b].to_string(),
-                        entry: entry.clone(),
+                        entry,
                     });
                 }
             }
@@ -614,7 +642,12 @@ pub struct PersonalFormIndex {
     pub shorthands: Vec<PersonalShorthandRule>,
     pub preferred_forms: Vec<PreferredFormRule>,
     pub consistency_rules: Vec<ConsistencyRule>,
+    pub custom_word_keys: HashSet<String>,
+    pub custom_word_display: HashMap<String, String>,
+    pub bundle_typos: HashMap<String, String>,
     protected_entries: Vec<IndexedForm>,
+    preferred_by_profile: HashMap<String, Vec<IndexedForm>>,
+    consistency_by_profile: HashMap<String, Vec<CompiledConsistencyRule>>,
 }
 
 impl PersonalFormIndex {
@@ -625,8 +658,19 @@ impl PersonalFormIndex {
             .filter(|c| c.deleted_at_ms.is_none())
             .cloned()
             .collect();
-        let mut seen_custom: HashSet<String> =
-            custom_words.iter().map(|c| style_norm(&c.form)).collect();
+        let mut custom_word_keys: HashSet<String> = HashSet::new();
+        let mut custom_word_display: HashMap<String, String> = HashMap::new();
+        for cw in &custom_words {
+            let trimmed = cw.form.trim();
+            let norm = style_norm(trimmed);
+            if !norm.is_empty() {
+                custom_word_keys.insert(norm.clone());
+                custom_word_display
+                    .entry(norm)
+                    .or_insert_with(|| trimmed.to_string());
+            }
+        }
+        let mut seen_custom = custom_word_keys.clone();
         for w in extra_custom_words {
             let norm = style_norm(w);
             if !norm.is_empty() && seen_custom.insert(norm.clone()) {
@@ -636,6 +680,14 @@ impl PersonalFormIndex {
                     updated_at_ms: 0,
                     deleted_at_ms: None,
                 });
+            }
+        }
+        let mut bundle_typos: HashMap<String, String> = HashMap::new();
+        for pt in bundle.personal_typos.iter().filter(|t| t.deleted_at_ms.is_none()) {
+            let wrong = style_norm(&pt.wrong);
+            let right = pt.right.trim().to_string();
+            if !wrong.is_empty() && !right.is_empty() && wrong != style_norm(&right) {
+                bundle_typos.insert(wrong, right);
             }
         }
         let shorthands: Vec<PersonalShorthandRule> = bundle
@@ -689,17 +741,115 @@ impl PersonalFormIndex {
                 add_protected(&sh.trigger);
             }
         }
-        let protected_entries = prot_order
+        let mut protected_entries: Vec<IndexedForm> = prot_order
             .into_iter()
             .filter_map(|k| prot_map.remove(&k))
             .collect();
+        sort_indexed_forms(&mut protected_entries);
+
+        let mut preferred_by_profile: HashMap<String, Vec<IndexedForm>> = HashMap::new();
+        for &prof in &VALID_STYLE_PROFILES {
+            let mut active_prefs = Vec::new();
+            for (i, pf) in preferred_forms.iter().enumerate() {
+                if normalize_profiles(&pf.profiles).iter().any(|p| p == prof) {
+                    let from_norm = style_norm(&pf.from);
+                    if !from_norm.is_empty() {
+                        active_prefs.push(IndexedForm {
+                            norm_chars: from_norm.chars().collect(),
+                            norm: from_norm,
+                            form: pf.from.trim().to_string(),
+                            to: pf.to.trim().to_string(),
+                            automatic: pf.mode == "enforce" && !pf.context_dependent,
+                            rule_id: if pf.id.is_empty() {
+                                format!("pf_{i}")
+                            } else {
+                                pf.id.clone()
+                            },
+                        });
+                    }
+                }
+            }
+            sort_indexed_forms(&mut active_prefs);
+            preferred_by_profile.insert(prof.to_string(), active_prefs);
+        }
+
+        let mut consistency_by_profile: HashMap<String, Vec<CompiledConsistencyRule>> = HashMap::new();
+        for &prof in &VALID_STYLE_PROFILES {
+            let mut rules_for_prof = Vec::new();
+            for (ci, cr) in consistency_rules.iter().enumerate() {
+                if cr.mode == "off" {
+                    continue;
+                }
+                if !normalize_profiles(&cr.profiles).iter().any(|p| p == prof) {
+                    continue;
+                }
+                let mut variants: Vec<IndexedForm> = cr
+                    .forms
+                    .iter()
+                    .filter_map(|f| {
+                        let trimmed = f.trim();
+                        let norm = style_norm(trimmed);
+                        if norm.is_empty() {
+                            None
+                        } else {
+                            Some(IndexedForm {
+                                norm_chars: norm.chars().collect(),
+                                norm,
+                                form: trimmed.to_string(),
+                                to: trimmed.to_string(),
+                                automatic: false,
+                                rule_id: String::new(),
+                            })
+                        }
+                    })
+                    .collect();
+                if variants.len() < 2 {
+                    continue;
+                }
+                sort_indexed_forms(&mut variants);
+                let (preferred_norm, preferred_form) = if cr.mode == "require_preferred" {
+                    match cr.preferred_form.as_deref() {
+                        Some(pref) => {
+                            let trimmed = pref.trim();
+                            let pn = style_norm(trimmed);
+                            if pn.is_empty() {
+                                (None, None)
+                            } else {
+                                (Some(pn), Some(trimmed.to_string()))
+                            }
+                        }
+                        None => (None, None),
+                    }
+                } else {
+                    (None, None)
+                };
+                rules_for_prof.push(CompiledConsistencyRule {
+                    rule_id: if cr.id.is_empty() {
+                        format!("cr_{ci}")
+                    } else {
+                        cr.id.clone()
+                    },
+                    name: cr.name.clone(),
+                    mode: cr.mode.clone(),
+                    preferred_norm,
+                    preferred_form,
+                    variants,
+                });
+            }
+            consistency_by_profile.insert(prof.to_string(), rules_for_prof);
+        }
 
         Self {
             custom_words,
             shorthands,
             preferred_forms,
             consistency_rules,
+            custom_word_keys,
+            custom_word_display,
+            bundle_typos,
             protected_entries,
+            preferred_by_profile,
+            consistency_by_profile,
         }
     }
 
@@ -724,7 +874,7 @@ impl PersonalFormIndex {
                 start: m.start,
                 end: m.end,
                 text: m.text,
-                form: m.entry.form,
+                form: m.entry.form.clone(),
             })
             .collect()
     }
@@ -740,34 +890,28 @@ impl PersonalFormIndex {
             return Vec::new();
         }
         let prof = profile.to_ascii_lowercase();
+        let active_prefs = self
+            .preferred_by_profile
+            .get(&prof)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        let active_consistency = self
+            .consistency_by_profile
+            .get(&prof)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+        if active_prefs.is_empty() && active_consistency.is_empty() {
+            return Vec::new();
+        }
+
         let mut skip = excluded_byte_ranges.to_vec();
         skip.extend(find_quoted_spans_bytes(text));
         let mut issues = Vec::new();
         let mut claimed: Vec<(usize, usize)> = Vec::new();
 
-        // 1. Profile-scoped preferred forms
-        let mut active_prefs = Vec::new();
-        for (i, pf) in self.preferred_forms.iter().enumerate() {
-            if normalize_profiles(&pf.profiles).contains(&prof) {
-                let from_norm = style_norm(&pf.from);
-                if !from_norm.is_empty() {
-                    active_prefs.push(IndexedForm {
-                        norm_chars: from_norm.chars().collect(),
-                        norm: from_norm,
-                        form: pf.from.trim().to_string(),
-                        to: pf.to.trim().to_string(),
-                        automatic: pf.mode == "enforce" && !pf.context_dependent,
-                        rule_id: if pf.id.is_empty() {
-                            format!("pf_{i}")
-                        } else {
-                            pf.id.clone()
-                        },
-                    });
-                }
-            }
-        }
+        // 1. Profile-scoped preferred forms (pre-indexed & pre-sorted)
         if !active_prefs.is_empty() {
-            let pref_matches = match_forms_boundary_aware(text, &active_prefs, &skip);
+            let pref_matches = match_forms_boundary_aware(text, active_prefs, &skip);
             for m in pref_matches {
                 let target = preserve_style_case(&m.text, &m.entry.to);
                 if target == m.text {
@@ -782,116 +926,75 @@ impl PersonalFormIndex {
                     end: m.end,
                     expected: target.clone(),
                     automatic: m.entry.automatic,
-                    rule_id: m.entry.rule_id,
+                    rule_id: m.entry.rule_id.clone(),
                     message: format!("Preferred style form: '{target}' instead of '{}'", m.text),
                 });
             }
         }
 
-        // 2. Document-level consistency rules
-        let mut skip_consistency = skip;
-        skip_consistency.extend(claimed);
-        for (ci, cr) in self.consistency_rules.iter().enumerate() {
-            if cr.mode == "off" {
-                continue;
-            }
-            if !normalize_profiles(&cr.profiles).contains(&prof) {
-                continue;
-            }
-            let variants: Vec<IndexedForm> = cr
-                .forms
-                .iter()
-                .filter_map(|f| {
-                    let trimmed = f.trim();
-                    let norm = style_norm(trimmed);
-                    if norm.is_empty() {
-                        None
-                    } else {
-                        Some(IndexedForm {
-                            norm_chars: norm.chars().collect(),
-                            norm,
-                            form: trimmed.to_string(),
-                            to: trimmed.to_string(),
-                            automatic: false,
-                            rule_id: String::new(),
-                        })
-                    }
-                })
-                .collect();
-            if variants.len() < 2 {
-                continue;
-            }
-            let hits = match_forms_boundary_aware(text, &variants, &skip_consistency);
-            if hits.is_empty() {
-                continue;
-            }
+        // 2. Document-level consistency rules (pre-indexed & pre-sorted)
+        if !active_consistency.is_empty() {
+            let mut skip_consistency = skip;
+            skip_consistency.extend(claimed);
+            for cr in active_consistency {
+                let hits = match_forms_boundary_aware(text, &cr.variants, &skip_consistency);
+                if hits.is_empty() {
+                    continue;
+                }
 
-            let mut preferred_norm: Option<String> = None;
-            let mut preferred_form: Option<String> = None;
-            if cr.mode == "require_preferred" {
-                if let Some(pref) = cr.preferred_form.as_deref() {
-                    let trimmed = pref.trim();
-                    let pn = style_norm(trimmed);
-                    if !pn.is_empty() {
-                        preferred_norm = Some(pn);
-                        preferred_form = Some(trimmed.to_string());
+                let mut preferred_norm = cr.preferred_norm.clone();
+                let mut preferred_form = cr.preferred_form.clone();
+                if cr.mode == "warn_mixed" {
+                    let mut counts: HashMap<String, usize> = HashMap::new();
+                    let mut first_pos: HashMap<String, usize> = HashMap::new();
+                    let mut form_by_norm: HashMap<String, String> = HashMap::new();
+                    for h in &hits {
+                        let hn = &h.entry.norm;
+                        *counts.entry(hn.clone()).or_insert(0) += 1;
+                        first_pos.entry(hn.clone()).or_insert(h.start);
+                        form_by_norm
+                            .entry(hn.clone())
+                            .or_insert_with(|| h.entry.form.clone());
+                    }
+                    if counts.len() >= 2 {
+                        let mut distinct: Vec<String> = counts.keys().cloned().collect();
+                        distinct.sort_by(|a, b| {
+                            counts[b]
+                                .cmp(&counts[a])
+                                .then_with(|| first_pos[a].cmp(&first_pos[b]))
+                        });
+                        let winner = distinct.remove(0);
+                        preferred_form = form_by_norm.get(&winner).cloned();
+                        preferred_norm = Some(winner);
                     }
                 }
-            } else if cr.mode == "warn_mixed" {
-                let mut counts: HashMap<String, usize> = HashMap::new();
-                let mut first_pos: HashMap<String, usize> = HashMap::new();
-                let mut form_by_norm: HashMap<String, String> = HashMap::new();
-                for h in &hits {
-                    let hn = &h.entry.norm;
-                    *counts.entry(hn.clone()).or_insert(0) += 1;
-                    first_pos.entry(hn.clone()).or_insert(h.start);
-                    form_by_norm
-                        .entry(hn.clone())
-                        .or_insert_with(|| h.entry.form.clone());
-                }
-                if counts.len() >= 2 {
-                    let mut distinct: Vec<String> = counts.keys().cloned().collect();
-                    distinct.sort_by(|a, b| {
-                        counts[b]
-                            .cmp(&counts[a])
-                            .then_with(|| first_pos[a].cmp(&first_pos[b]))
+
+                let (Some(pref_norm), Some(pref_form)) = (preferred_norm, preferred_form) else {
+                    continue;
+                };
+                for h in hits {
+                    if h.entry.norm == pref_norm {
+                        continue;
+                    }
+                    let fix_to = preserve_style_case(&h.text, &pref_form);
+                    if fix_to == h.text {
+                        continue;
+                    }
+                    issues.push(PersonalStyleIssue {
+                        kind: KIND_STYLE_CONSISTENCY.to_string(),
+                        classification: KIND_STYLE_CONSISTENCY.to_string(),
+                        value: h.text,
+                        start: h.start,
+                        end: h.end,
+                        expected: fix_to.clone(),
+                        automatic: false,
+                        rule_id: cr.rule_id.clone(),
+                        message: format!(
+                            "Mixed style variants ({}): use '{}' consistently",
+                            cr.name, fix_to
+                        ),
                     });
-                    let winner = distinct.remove(0);
-                    preferred_form = form_by_norm.get(&winner).cloned();
-                    preferred_norm = Some(winner);
                 }
-            }
-
-            let (Some(pref_norm), Some(pref_form)) = (preferred_norm, preferred_form) else {
-                continue;
-            };
-            let rule_id = if cr.id.is_empty() {
-                format!("cr_{ci}")
-            } else {
-                cr.id.clone()
-            };
-            for h in hits {
-                if h.entry.norm == pref_norm {
-                    continue;
-                }
-                let fix_to = preserve_style_case(&h.text, &pref_form);
-                if fix_to == h.text {
-                    continue;
-                }
-                issues.push(PersonalStyleIssue {
-                    kind: KIND_STYLE_CONSISTENCY.to_string(),
-                    classification: KIND_STYLE_CONSISTENCY.to_string(),
-                    value: h.text,
-                    start: h.start,
-                    end: h.end,
-                    expected: fix_to.clone(),
-                    automatic: false,
-                    rule_id: rule_id.clone(),
-                    message: format!(
-                        "Mixed style variants ({}): use '{}' consistently",
-                        cr.name, fix_to
-                    ),
-                });
             }
         }
 

@@ -46,7 +46,8 @@ pub struct ThesaurusData {
     pub nouns: HashMap<String, String>,
     pub adjs: HashMap<String, AdjInfl>,
     surface_to_slots: HashMap<String, Vec<SurfaceSlot>>,
-    by_word: HashMap<String, Vec<SenseRecord>>,
+    senses: Vec<SenseRecord>,
+    by_word: HashMap<String, Vec<usize>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,40 +190,44 @@ fn slot_label(slot: &str) -> &'static str {
 }
 
 #[inline]
-fn is_vowel_byte(b: u8) -> bool {
-    matches!(b, b'a' | b'e' | b'i' | b'o' | b'u')
+fn is_ascii_vowel(c: char) -> bool {
+    matches!(c, 'a' | 'e' | 'i' | 'o' | 'u')
 }
 
 fn regular_inflect(lemma: &str, pos: &str, slot: &str) -> String {
     if lemma.is_empty() || slot == "base" {
         return lemma.to_string();
     }
-    let bytes = lemma.as_bytes();
-    let last = bytes[bytes.len() - 1];
-    let prev = if bytes.len() >= 2 {
-        bytes[bytes.len() - 2]
-    } else {
-        0
+    let mut rev = lemma.chars().rev();
+    let Some(last) = rev.next() else {
+        return lemma.to_string();
     };
+    let prev = rev.next();
+    let cons_y_stem = if last == 'y' && prev.map_or(false, |c| !is_ascii_vowel(c)) {
+        lemma.strip_suffix('y')
+    } else {
+        None
+    };
+
     if pos == "v" {
         if slot == "past" || slot == "part" {
-            if last == b'e' {
+            if last == 'e' {
                 return format!("{lemma}d");
             }
-            if last == b'y' && prev != 0 && !is_vowel_byte(prev) {
-                return format!("{}ied", &lemma[..lemma.len() - 1]);
+            if let Some(stem) = cons_y_stem {
+                return format!("{stem}ied");
             }
             return format!("{lemma}ed");
         }
         if slot == "pres3" {
             if lemma.ends_with("sh")
                 || lemma.ends_with("ch")
-                || matches!(last, b's' | b'x' | b'z' | b'o')
+                || matches!(last, 's' | 'x' | 'z' | 'o')
             {
                 return format!("{lemma}es");
             }
-            if last == b'y' && prev != 0 && !is_vowel_byte(prev) {
-                return format!("{}ies", &lemma[..lemma.len() - 1]);
+            if let Some(stem) = cons_y_stem {
+                return format!("{stem}ies");
             }
             return format!("{lemma}s");
         }
@@ -230,35 +235,37 @@ fn regular_inflect(lemma: &str, pos: &str, slot: &str) -> String {
             if let Some(stem) = lemma.strip_suffix("ie") {
                 return format!("{stem}ying");
             }
-            if last == b'e' && !matches!(prev, b'e' | b'y' | b'o') {
-                return format!("{}ing", &lemma[..lemma.len() - 1]);
+            if last == 'e' && !matches!(prev, Some('e' | 'y' | 'o')) {
+                if let Some(stem) = lemma.strip_suffix('e') {
+                    return format!("{stem}ing");
+                }
             }
             return format!("{lemma}ing");
         }
     } else if pos == "n" && slot == "plural" {
-        if lemma.ends_with("sh") || lemma.ends_with("ch") || matches!(last, b's' | b'x' | b'z') {
+        if lemma.ends_with("sh") || lemma.ends_with("ch") || matches!(last, 's' | 'x' | 'z') {
             return format!("{lemma}es");
         }
-        if last == b'y' && prev != 0 && !is_vowel_byte(prev) {
-            return format!("{}ies", &lemma[..lemma.len() - 1]);
+        if let Some(stem) = cons_y_stem {
+            return format!("{stem}ies");
         }
         return format!("{lemma}s");
     } else if pos == "a" {
         if slot == "comp" {
-            if last == b'e' {
+            if last == 'e' {
                 return format!("{lemma}r");
             }
-            if last == b'y' && prev != 0 && !is_vowel_byte(prev) {
-                return format!("{}ier", &lemma[..lemma.len() - 1]);
+            if let Some(stem) = cons_y_stem {
+                return format!("{stem}ier");
             }
             return format!("{lemma}er");
         }
         if slot == "sup" {
-            if last == b'e' {
+            if last == 'e' {
                 return format!("{lemma}st");
             }
-            if last == b'y' && prev != 0 && !is_vowel_byte(prev) {
-                return format!("{}iest", &lemma[..lemma.len() - 1]);
+            if let Some(stem) = cons_y_stem {
+                return format!("{stem}iest");
             }
             return format!("{lemma}est");
         }
@@ -273,7 +280,8 @@ impl ThesaurusData {
         let mut nouns = HashMap::with_capacity(8_192);
         let mut adjs = HashMap::with_capacity(4_096);
         let mut surface_to_slots: HashMap<String, Vec<SurfaceSlot>> = HashMap::with_capacity(65_536);
-        let mut by_word: HashMap<String, Vec<SenseRecord>> = HashMap::with_capacity(32_768);
+        let mut senses: Vec<SenseRecord> = Vec::with_capacity(32_768);
+        let mut by_word: HashMap<String, Vec<usize>> = HashMap::with_capacity(32_768);
 
         let mut add_surface = |surface: &str, lemma: &str, pos: &str, slot: &str| {
             if surface.is_empty() {
@@ -387,14 +395,15 @@ impl ThesaurusData {
                         if mems.len() < 2 {
                             continue;
                         }
-                        let rec = SenseRecord {
+                        let sense_idx = senses.len();
+                        for m in &mems {
+                            by_word.entry(m.clone()).or_default().push(sense_idx);
+                        }
+                        senses.push(SenseRecord {
                             pos: parts[1].to_string(),
                             gloss: parts[2].to_string(),
-                            members: mems.clone(),
-                        };
-                        for m in mems {
-                            by_word.entry(m).or_default().push(rec.clone());
-                        }
+                            members: mems,
+                        });
                     } else if stype == "D" && parts.len() >= 5 {
                         let head = parts[1];
                         let alts: Vec<String> = parts[4]
@@ -405,12 +414,13 @@ impl ThesaurusData {
                         if head.is_empty() || alts.is_empty() {
                             continue;
                         }
-                        let rec = SenseRecord {
+                        let sense_idx = senses.len();
+                        senses.push(SenseRecord {
                             pos: parts[2].to_string(),
                             gloss: parts[3].to_string(),
                             members: alts,
-                        };
-                        by_word.entry(head.to_string()).or_default().push(rec);
+                        });
+                        by_word.entry(head.to_string()).or_default().push(sense_idx);
                     }
                 }
                 _ => {}
@@ -423,6 +433,7 @@ impl ThesaurusData {
             nouns,
             adjs,
             surface_to_slots,
+            senses,
             by_word,
         }
     }
@@ -503,28 +514,39 @@ impl ThesaurusData {
         if out.is_empty() {
             let mut fallbacks: Vec<(String, &str, &str)> = Vec::new();
             let v_slot = if prefer_part { "part" } else { "past" };
-            if lower.ends_with("ied") && lower.len() > 4 {
-                fallbacks.push((format!("{}y", &lower[..lower.len() - 3]), "v", v_slot));
+            let char_len = lower.chars().count();
+            if char_len > 4 {
+                if let Some(stem) = lower.strip_suffix("ied") {
+                    fallbacks.push((format!("{stem}y"), "v", v_slot));
+                }
+                if let Some(stem) = lower.strip_suffix("ed") {
+                    fallbacks.push((stem.to_string(), "v", v_slot));
+                    if let Some(stem_e) = lower.strip_suffix('d') {
+                        fallbacks.push((stem_e.to_string(), "v", v_slot));
+                    }
+                }
             }
-            if lower.ends_with("ed") && lower.len() > 4 {
-                fallbacks.push((lower[..lower.len() - 2].to_string(), "v", v_slot));
-                fallbacks.push((lower[..lower.len() - 1].to_string(), "v", v_slot));
+            if char_len > 5 {
+                if let Some(stem) = lower.strip_suffix("ing") {
+                    fallbacks.push((stem.to_string(), "v", "gerund"));
+                    fallbacks.push((format!("{stem}e"), "v", "gerund"));
+                }
             }
-            if lower.ends_with("ing") && lower.len() > 5 {
-                fallbacks.push((lower[..lower.len() - 3].to_string(), "v", "gerund"));
-                fallbacks.push((format!("{}e", &lower[..lower.len() - 3]), "v", "gerund"));
+            if char_len > 4 {
+                if let Some(stem) = lower.strip_suffix("ies") {
+                    fallbacks.push((format!("{stem}y"), "n", "plural"));
+                    fallbacks.push((format!("{stem}y"), "v", "pres3"));
+                }
+                if let Some(stem) = lower.strip_suffix("es") {
+                    fallbacks.push((stem.to_string(), "n", "plural"));
+                    fallbacks.push((stem.to_string(), "v", "pres3"));
+                }
             }
-            if lower.ends_with("ies") && lower.len() > 4 {
-                fallbacks.push((format!("{}y", &lower[..lower.len() - 3]), "n", "plural"));
-                fallbacks.push((format!("{}y", &lower[..lower.len() - 3]), "v", "pres3"));
-            }
-            if lower.ends_with("es") && lower.len() > 4 {
-                fallbacks.push((lower[..lower.len() - 2].to_string(), "n", "plural"));
-                fallbacks.push((lower[..lower.len() - 2].to_string(), "v", "pres3"));
-            }
-            if lower.ends_with('s') && lower.len() > 3 && !lower.ends_with("ss") {
-                fallbacks.push((lower[..lower.len() - 1].to_string(), "n", "plural"));
-                fallbacks.push((lower[..lower.len() - 1].to_string(), "v", "pres3"));
+            if char_len > 3 && !lower.ends_with("ss") {
+                if let Some(stem) = lower.strip_suffix('s') {
+                    fallbacks.push((stem.to_string(), "n", "plural"));
+                    fallbacks.push((stem.to_string(), "v", "pres3"));
+                }
             }
             for (stem, pos, slot) in fallbacks {
                 if self.by_word.contains_key(&stem) || self.roots.contains_key(&stem) {
@@ -634,7 +656,7 @@ impl ThesaurusData {
                 .get(&c.lemma)
                 .map(|list| {
                     list.iter()
-                        .filter(|s| c.pos == "*" || s.pos == c.pos)
+                        .filter(|&&si| c.pos == "*" || self.senses[si].pos == c.pos)
                         .count() as i32
                 })
                 .unwrap_or(0);
@@ -668,7 +690,8 @@ impl ThesaurusData {
             let Some(list) = self.by_word.get(&cand.lemma) else {
                 continue;
             };
-            for s_rec in list {
+            for &si in list {
+                let s_rec = &self.senses[si];
                 if cand.pos != "*" && s_rec.pos != cand.pos {
                     continue;
                 }

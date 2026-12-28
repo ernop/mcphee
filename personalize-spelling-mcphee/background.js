@@ -28,8 +28,8 @@ function ensure(tabId) {
   return ping(tabId).then(function (ok) {
     if (ok) return { ok: true };
     return inject(tabId).then(function () {
-      return new Promise(function (resolve) { setTimeout(resolve, 80); });
-    }).then(function () { return ping(tabId); }).then(function (ok2) {
+      return ping(tabId);
+    }).then(function (ok2) {
       if (!ok2) return { ok: false, error: "content script did not start" };
       return { ok: true };
     });
@@ -95,6 +95,7 @@ function requestContextualSynonyms(cfg, req) {
 
   return fetch(rawUrl, {
     method: "POST",
+    redirect: "error",
     headers: headers,
     body: JSON.stringify(payload),
   }).then(function (res) {
@@ -133,6 +134,7 @@ function sendLocalTelemetry(url, event) {
   }
   return fetch(url, {
     method: "POST",
+    redirect: "error",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(event),
   }).then(function (res) {

@@ -73,7 +73,7 @@ for DEST in "$@"; do
   else
     mkdir -p "$DEST/spec" "$DEST/vendor/typo" "$DEST/vendor/wordfreq" "$DEST/vendor/names" "$DEST/vendor/etymology"
     for F in $FILES; do
-      cp "$ROOT/$F" "$DEST/$F"
+      install -m 0644 "$ROOT/$F" "$DEST/$F"
     done
     for STALE in $LEGACY_WEB_FILES; do
       rm -f "$DEST/$STALE"

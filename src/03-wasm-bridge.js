@@ -14,9 +14,9 @@
 
   var _utf8Encoder = new TextEncoder();
   var _utf8Decoder = new TextDecoder("utf-8");
-  var _wasmInstance = null;
-  var _wasmInitPromise = null;
-  var _wasmInitUrl = null;
+  var _wasmInstanceByUrl = new Map();
+  var _wasmPromiseByUrl = new Map();
+  var _defaultWasmInstance = null;
 
   function _resolveWasmBytes(wasmUrl, wasmBytes) {
     if (wasmBytes) {
@@ -33,48 +33,67 @@
 
   function initWasm(options) {
     options = options || {};
-    if (_wasmInstance) return Promise.resolve(_wasmInstance);
-    var url = options.wasmUrl || _defaultWasmUrl;
-    if (_wasmInitPromise && (_wasmInitUrl === url || !options.wasmUrl)) {
-      return _wasmInitPromise;
+    if (options.wasmUrl && options.wasmBytes) {
+      return Promise.reject(new Error("McPhee.initWasm: pass either wasmUrl or wasmBytes, not both"));
     }
-    _wasmInitUrl = url;
-    _wasmInitPromise = _resolveWasmBytes(options.wasmUrl, options.wasmBytes).then(function (bytes) {
+    if (options.wasmBytes) {
+      return _resolveWasmBytes(null, options.wasmBytes).then(function (bytes) {
+        return WebAssembly.instantiate(bytes, {});
+      }).then(function (res) {
+        var inst = res.instance || res;
+        if (!_defaultWasmInstance) _defaultWasmInstance = inst;
+        return inst;
+      });
+    }
+    var url = options.wasmUrl || _defaultWasmUrl;
+    if (_wasmInstanceByUrl.has(url)) {
+      return Promise.resolve(_wasmInstanceByUrl.get(url));
+    }
+    if (_wasmPromiseByUrl.has(url)) {
+      return _wasmPromiseByUrl.get(url);
+    }
+    var p = _resolveWasmBytes(url, null).then(function (bytes) {
       return WebAssembly.instantiate(bytes, {});
     }).then(function (res) {
-      _wasmInstance = res.instance || res;
-      return _wasmInstance;
+      var inst = res.instance || res;
+      _wasmInstanceByUrl.set(url, inst);
+      if (!_defaultWasmInstance) _defaultWasmInstance = inst;
+      return inst;
     }).catch(function (err) {
-      _wasmInitPromise = null;
+      _wasmPromiseByUrl.delete(url);
       throw err;
     });
-    return _wasmInitPromise;
+    _wasmPromiseByUrl.set(url, p);
+    return p;
   }
 
-  function _requireWasm() {
-    if (!_wasmInstance) {
+  function _requireDefaultWasm() {
+    if (!_defaultWasmInstance) {
       throw new Error("McPhee: WASM engine is not initialized; await McPhee.create() or McPhee.initWasm() first");
     }
-    return _wasmInstance.exports;
+    return _defaultWasmInstance.exports;
   }
 
   function _allocCopy(exports, bytes) {
     var len = bytes.length;
-    var ptr = exports.mcphee_alloc(len);
+    var ptr = exports.mcphee_alloc(len) >>> 0;
     if (len > 0) {
+      if (ptr === 0) {
+        throw new Error("McPhee: WASM allocation failed for " + len + " bytes");
+      }
       new Uint8Array(exports.memory.buffer, ptr, len).set(bytes);
     }
     return { ptr: ptr, len: len };
   }
 
   function _readOutString(exports, outPtr) {
-    var outLen = exports.mcphee_result_len();
-    var view = new Uint8Array(exports.memory.buffer, outPtr, outLen);
+    var ptr = outPtr >>> 0;
+    var outLen = exports.mcphee_result_len() >>> 0;
+    var view = new Uint8Array(exports.memory.buffer, ptr, outLen);
     return _utf8Decoder.decode(view);
   }
 
-  function _wasmDispatch(handle, cmd, args) {
-    var exports = _requireWasm();
+  function _wasmDispatchOn(exports, handle, cmd, args) {
     var reqBytes = _utf8Encoder.encode(JSON.stringify({ cmd: cmd, args: args || {} }));
     var req = _allocCopy(exports, reqBytes);
     var outPtr;
@@ -91,29 +110,36 @@
     return parsed.result;
   }
 
-  function _wasmLoadDict(handle, is2026, affBytes, dicBytes) {
-    var exports = _requireWasm();
+  function _wasmLoadDictOn(exports, handle, is2026, affBytes, dicBytes) {
     var aff = _allocCopy(exports, affBytes);
-    var dic = _allocCopy(exports, dicBytes);
-    try {
-      return exports.mcphee_load_dict(handle, is2026 ? 1 : 0, aff.ptr, aff.len, dic.ptr, dic.len);
-    } finally {
-      exports.mcphee_dealloc(aff.ptr, aff.len);
-      exports.mcphee_dealloc(dic.ptr, dic.len);
-    }
-  }
-
-  function _wasmLoadAsset(handle, kind, dataBytes) {
-    var exports = _requireWasm();
-    var kindBytes = _utf8Encoder.encode(kind);
-    var kAlloc = _allocCopy(exports, kindBytes);
-    var dAlloc = _allocCopy(exports, dataBytes);
+    var dic = null;
     var outPtr;
     try {
+      dic = _allocCopy(exports, dicBytes);
+      outPtr = exports.mcphee_load_dict(handle, is2026 ? 1 : 0, aff.ptr, aff.len, dic.ptr, dic.len);
+    } finally {
+      if (dic) exports.mcphee_dealloc(dic.ptr, dic.len);
+      exports.mcphee_dealloc(aff.ptr, aff.len);
+    }
+    var raw = _readOutString(exports, outPtr);
+    var parsed = JSON.parse(raw);
+    if (!parsed.ok) {
+      throw new Error(parsed.error || "McPhee WASM dictionary load failed");
+    }
+    return parsed.result;
+  }
+
+  function _wasmLoadAssetOn(exports, handle, kind, dataBytes) {
+    var kindBytes = _utf8Encoder.encode(kind);
+    var kAlloc = _allocCopy(exports, kindBytes);
+    var dAlloc = null;
+    var outPtr;
+    try {
+      dAlloc = _allocCopy(exports, dataBytes);
       outPtr = exports.mcphee_load_asset(handle, kAlloc.ptr, kAlloc.len, dAlloc.ptr, dAlloc.len);
     } finally {
+      if (dAlloc) exports.mcphee_dealloc(dAlloc.ptr, dAlloc.len);
       exports.mcphee_dealloc(kAlloc.ptr, kAlloc.len);
-      exports.mcphee_dealloc(dAlloc.ptr, dAlloc.len);
     }
     var raw = _readOutString(exports, outPtr);
     var parsed = JSON.parse(raw);
@@ -178,13 +204,13 @@
 
   var PersonalStyle = {
     validate: function (bundle) {
-      return _wasmDispatch(0, "validatePersonalStyle", { bundle: bundle });
+      return _wasmDispatchOn(_requireDefaultWasm(), 0, "validatePersonalStyle", { bundle: bundle });
     },
     findQuotedSpans: function (text) {
-      return _wasmDispatch(0, "findQuotedSpans", { text: String(text || "") });
+      return _wasmDispatchOn(_requireDefaultWasm(), 0, "findQuotedSpans", { text: String(text || "") });
     },
     preserveCase: function (observed, replacement) {
-      return _wasmDispatch(0, "preserveStyleCase", {
+      return _wasmDispatchOn(_requireDefaultWasm(), 0, "preserveStyleCase", {
         observed: String(observed || ""),
         replacement: String(replacement || ""),
       });
@@ -193,9 +219,10 @@
 
   // ---------- Checker facade (state + storage + sync in JS; analysis in Rust WASM) ----------
 
-  function Checker(handle, options, stats) {
+  function Checker(wasmInstance, handle, options, stats) {
     options = options || {};
     stats = stats || {};
+    this._wasmInstance = wasmInstance;
     this._handle = handle;
     this.storage = options.storage && typeof options.storage.load === "function"
       && typeof options.storage.save === "function"
@@ -279,15 +306,23 @@
     this.onTelemetry = typeof options.onTelemetry === "function" ? options.onTelemetry : null;
     this._syncInFlight = null;
 
-    // Compatibility no-op caches for callers like extension storage reloaders.
-    this.suggestionCache = { clear: function () {} };
-    this.edit1Cache = { clear: function () {} };
-
     if (options.personalStyle && typeof options.personalStyle === "object") {
       this.setPersonalStyle(options.personalStyle, { persist: false });
     }
     this._syncAllToRust();
   }
+
+  Checker.prototype._requireAlive = function () {
+    if (!this._handle || !this._wasmInstance) {
+      throw new Error("McPhee: checker has been destroyed");
+    }
+    return this._wasmInstance.exports;
+  };
+
+  Checker.prototype._dispatch = function (cmd, args) {
+    var exports = this._requireAlive();
+    return _wasmDispatchOn(exports, this._handle, cmd, args);
+  };
 
   Checker.prototype._syncAllToRust = function () {
     var extraArr = Array.from(this.extraWords).sort();
@@ -314,7 +349,7 @@
       personalStyle: this.personalStyle,
     };
     if (this._autofixOverrides) cfg.autofixMap = this._autofixOverrides;
-    _wasmDispatch(this._handle, "configure", cfg);
+    this._dispatch("configure", cfg);
   };
 
   Checker.prototype._syncVolatileToRust = function () {
@@ -322,15 +357,18 @@
     var sig = extraArr.join("\u0000");
     if (sig !== this._lastExtraSig) {
       this._lastExtraSig = sig;
-      _wasmDispatch(this._handle, "configure", { extraWords: extraArr });
+      this._dispatch("configure", { extraWords: extraArr });
     }
   };
 
   Checker.prototype.destroy = function () {
-    if (this._handle && _wasmInstance) {
-      _wasmInstance.exports.mcphee_destroy(this._handle);
-      this._handle = 0;
+    if (this._handle && this._wasmInstance) {
+      this._wasmInstance.exports.mcphee_destroy(this._handle);
     }
+    this._handle = 0;
+    this._wasmInstance = null;
+    this._thesaurusPromise = null;
+    this._syncInFlight = null;
   };
 
   Checker.prototype.setTelemetryHandler = function (fn) {
@@ -403,11 +441,14 @@
     return headers;
   };
 
-  Checker.prototype._applyRemoteState = function (data) {
+  Checker.prototype._applyRemoteState = function (data, pendingQueue) {
     if (!data || typeof data !== "object") return false;
+    var q = pendingQueue || {};
     var changed = false;
     if (Array.isArray(data.words)) {
       var nextWords = new Set(data.words.map(spellingKey).filter(Boolean));
+      (q.remove || []).forEach(function (w) { nextWords.delete(spellingKey(w)); });
+      (q.add || []).forEach(function (w) { var k = spellingKey(w); if (k) nextWords.add(k); });
       if (nextWords.size !== this.customWords.size
         || Array.from(nextWords).some(function (w) { return !this.customWords.has(w); }, this)) {
         this.customWords = nextWords;
@@ -417,6 +458,8 @@
     }
     if (Array.isArray(data.ignored)) {
       var nextIgnored = new Set(data.ignored.map(spellingKey).filter(Boolean));
+      (q.ignoreRemove || []).forEach(function (w) { nextIgnored.delete(spellingKey(w)); });
+      (q.ignoreAdd || []).forEach(function (w) { var k = spellingKey(w); if (k) nextIgnored.add(k); });
       if (nextIgnored.size !== this.ignoredWords.size
         || Array.from(nextIgnored).some(function (w) { return !this.ignoredWords.has(w); }, this)) {
         this.ignoredWords = nextIgnored;
@@ -426,6 +469,8 @@
     }
     if (Array.isArray(data.notRare)) {
       var nextNotRare = new Set(data.notRare.map(function (w) { return pluralKey(normWord(w)); }).filter(Boolean));
+      (q.notRareRemove || []).forEach(function (w) { nextNotRare.delete(pluralKey(normWord(w))); });
+      (q.notRareAdd || []).forEach(function (w) { var k = pluralKey(normWord(w)); if (k) nextNotRare.add(k); });
       if (nextNotRare.size !== this.notRareWords.size
         || Array.from(nextNotRare).some(function (w) { return !this.notRareWords.has(w); }, this)) {
         this.notRareWords = nextNotRare;
@@ -439,16 +484,25 @@
     return changed;
   };
 
+  function queueCount(q) {
+    if (!q) return 0;
+    return (q.add ? q.add.length : 0) + (q.remove ? q.remove.length : 0)
+      + (q.ignoreAdd ? q.ignoreAdd.length : 0) + (q.ignoreRemove ? q.ignoreRemove.length : 0)
+      + (q.notRareAdd ? q.notRareAdd.length : 0) + (q.notRareRemove ? q.notRareRemove.length : 0);
+  }
+
   Checker.prototype.syncRemote = function () {
+    if (!this._handle || !this._wasmInstance) {
+      return Promise.reject(new Error("McPhee: checker has been destroyed"));
+    }
     if (!this.remote || !this.remote.url || typeof fetch !== "function") {
       return Promise.resolve({ ok: false, skipped: true });
     }
     if (this._syncInFlight) return this._syncInFlight;
     var self = this;
+    var reqUrl = this.remote.url;
     var queue = this._readSyncQueue();
-    var hasQueue = !!(queue.add.length || queue.remove.length
-      || queue.ignoreAdd.length || queue.ignoreRemove.length
-      || queue.notRareAdd.length || queue.notRareRemove.length);
+    var hasQueue = queueCount(queue) > 0;
     var alreadySeeded = !!this._readStore(this.syncSeededKey, false);
     var localSeed = !hasQueue && !alreadySeeded
       && !!(this.customWords.size || this.ignoredWords.size || this.notRareWords.size);
@@ -468,15 +522,23 @@
         notRareRemove: queue.notRareRemove,
       });
     }
-    var run = fetch(this.remote.url, fetchOpts).then(function (r) {
+    var run = fetch(reqUrl, fetchOpts).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }).then(function (data) {
+      if (!self._handle || !self._wasmInstance || !self.remote || self.remote.url !== reqUrl) {
+        return { ok: false, skipped: true };
+      }
+      var liveQueue = self._readSyncQueue();
       var pendingAfter = 0;
       if (hasQueue) {
-        var sub = subtractSyncedQueue(self._readSyncQueue(), queue);
-        self._writeStore(self.syncQueueKey, sub.queue);
+        var sub = subtractSyncedQueue(liveQueue, queue);
+        liveQueue = sub.queue;
+        self._writeStore(self.syncQueueKey, liveQueue);
         pendingAfter = sub.remaining;
+      } else {
+        // Re-check queue for mutations queued while GET was in flight.
+        pendingAfter = queueCount(liveQueue);
       }
       var changed = false;
       if (localSeed && data && typeof data === "object") {
@@ -502,22 +564,22 @@
           self._syncAllToRust();
         }
         self._writeStore(self.syncSeededKey, true);
-        if (missingWords.length || missingIgnored.length || missingNotRare.length) {
-          var liveQ = self._readSyncQueue();
-          missingWords.forEach(function (w) { if (liveQ.add.indexOf(w) === -1) liveQ.add.push(w); });
-          missingIgnored.forEach(function (w) { if (liveQ.ignoreAdd.indexOf(w) === -1) liveQ.ignoreAdd.push(w); });
-          missingNotRare.forEach(function (w) { if (liveQ.notRareAdd.indexOf(w) === -1) liveQ.notRareAdd.push(w); });
-          self._writeStore(self.syncQueueKey, liveQ);
+        if (missingWords.length || missingIgnored.length || missingNotRare.length || pendingAfter > 0) {
+          missingWords.forEach(function (w) { if (liveQueue.add.indexOf(w) === -1) liveQueue.add.push(w); });
+          missingIgnored.forEach(function (w) { if (liveQueue.ignoreAdd.indexOf(w) === -1) liveQueue.ignoreAdd.push(w); });
+          missingNotRare.forEach(function (w) { if (liveQueue.notRareAdd.indexOf(w) === -1) liveQueue.notRareAdd.push(w); });
+          self._writeStore(self.syncQueueKey, liveQueue);
           self._syncInFlight = null;
           return self.syncRemote();
         }
       } else {
         self._writeStore(self.syncSeededKey, true);
+        // Apply incoming snapshot while preserving any local mutations still queued!
+        changed = self._applyRemoteState(data, liveQueue);
         if (pendingAfter > 0) {
           self._syncInFlight = null;
           return self.syncRemote();
         }
-        changed = self._applyRemoteState(data);
       }
       if (self.remote && typeof self.remote.onSync === "function") {
         self.remote.onSync(Object.assign({ changed: changed }, data));
@@ -537,14 +599,14 @@
 
   Checker.prototype.ignoreRepeat = function (value) {
     this.ignoredRepeats.add(repeatKey(value));
-    _wasmDispatch(this._handle, "configure", { ignoredRepeats: Array.from(this.ignoredRepeats) });
+    this._dispatch("configure", { ignoredRepeats: Array.from(this.ignoredRepeats) });
   };
 
   Checker.prototype.ignoreOriginSuggestion = function (word) {
     var lower = spellingKey(word);
     if (lower) {
       this.ignoredOriginSuggestions.add(lower);
-      _wasmDispatch(this._handle, "configure", {
+      this._dispatch("configure", {
         ignoredOriginSuggestions: Array.from(this.ignoredOriginSuggestions),
       });
     }
@@ -570,7 +632,7 @@
       });
     }
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { notRareWords: Array.from(this.notRareWords) });
+      this._dispatch("configure", { notRareWords: Array.from(this.notRareWords) });
     }
   };
 
@@ -582,7 +644,7 @@
     var key = pluralKey(normWord(String(word)));
     this.notRareWords.add(key);
     this.saveNotRareWords();
-    _wasmDispatch(this._handle, "configure", { notRareWords: Array.from(this.notRareWords) });
+    this._dispatch("configure", { notRareWords: Array.from(this.notRareWords) });
     this._queueSync("notRareAdd", "notRareRemove", key);
     this._emitTelemetry({ kind: "dict_not_rare", before_word: key, after_word: key });
   };
@@ -591,7 +653,7 @@
     var key = pluralKey(normWord(String(word)));
     this.notRareWords.delete(key);
     this.saveNotRareWords();
-    _wasmDispatch(this._handle, "configure", { notRareWords: Array.from(this.notRareWords) });
+    this._dispatch("configure", { notRareWords: Array.from(this.notRareWords) });
     this._queueSync("notRareRemove", "notRareAdd", key);
   };
 
@@ -610,7 +672,7 @@
       });
     }
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
+      this._dispatch("configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
     }
   };
 
@@ -623,14 +685,14 @@
     if (!key) return;
     this.repeatExemptWords.add(key);
     this.saveRepeatExemptWords();
-    _wasmDispatch(this._handle, "configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
+    this._dispatch("configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
   };
 
   Checker.prototype.unmarkRepeatExempt = function (word) {
     var key = pluralKey(normWord(String(word)));
     this.repeatExemptWords.delete(key);
     this.saveRepeatExemptWords();
-    _wasmDispatch(this._handle, "configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
+    this._dispatch("configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
   };
 
   Checker.prototype.listRepeatExemptWords = function () {
@@ -648,7 +710,7 @@
       }, this);
     }
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { personalTypos: this.personalTypos });
+      this._dispatch("configure", { personalTypos: this.personalTypos });
     }
   };
 
@@ -662,7 +724,7 @@
     if (!lk || !rv || lk === spellingKey(rv)) return false;
     this.personalTypos[lk] = rv;
     this.savePersonalTypos();
-    _wasmDispatch(this._handle, "configure", { personalTypos: this.personalTypos });
+    this._dispatch("configure", { personalTypos: this.personalTypos });
     return true;
   };
 
@@ -671,7 +733,7 @@
     if (!Object.prototype.hasOwnProperty.call(this.personalTypos, lk)) return false;
     delete this.personalTypos[lk];
     this.savePersonalTypos();
-    _wasmDispatch(this._handle, "configure", { personalTypos: this.personalTypos });
+    this._dispatch("configure", { personalTypos: this.personalTypos });
     return true;
   };
 
@@ -697,7 +759,7 @@
       }, this);
     }
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", {
+      this._dispatch("configure", {
         snippets: this.snippets.map(function (s) {
           return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
         }),
@@ -725,7 +787,7 @@
       isPrivate: isPrivate,
     });
     this.saveSnippets();
-    _wasmDispatch(this._handle, "configure", {
+    this._dispatch("configure", {
       snippets: this.snippets.map(function (s) {
         return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
       }),
@@ -739,7 +801,7 @@
     this.snippets = this.snippets.filter(function (s) { return s.triggerKey !== key; });
     if (this.snippets.length !== before) {
       this.saveSnippets();
-      _wasmDispatch(this._handle, "configure", {
+      this._dispatch("configure", {
         snippets: this.snippets.map(function (s) {
           return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
         }),
@@ -756,7 +818,7 @@
   };
 
   Checker.prototype.matchSnippets = function (prefix, opts) {
-    return _wasmDispatch(this._handle, "matchSnippets", {
+    return this._dispatch("matchSnippets", {
       prefix: String(prefix || ""),
       allowPrivate: !(opts && opts.allowPrivate === false),
     });
@@ -766,7 +828,7 @@
     var stored = this._readStore(this.ignoreStorageKey, []);
     this.ignoredWords = new Set(Array.isArray(stored) ? stored.map(spellingKey).filter(Boolean) : []);
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { ignoredWords: Array.from(this.ignoredWords) });
+      this._dispatch("configure", { ignoredWords: Array.from(this.ignoredWords) });
     }
   };
 
@@ -778,7 +840,7 @@
     var key = spellingKey(String(word));
     this.ignoredWords.add(key);
     this.saveIgnoredWords();
-    _wasmDispatch(this._handle, "configure", { ignoredWords: Array.from(this.ignoredWords) });
+    this._dispatch("configure", { ignoredWords: Array.from(this.ignoredWords) });
     this._queueSync("ignoreAdd", "ignoreRemove", key);
     this._emitTelemetry({ kind: "dict_ignore", before_word: key, after_word: key });
   };
@@ -787,7 +849,7 @@
     var key = spellingKey(String(word));
     this.ignoredWords.delete(key);
     this.saveIgnoredWords();
-    _wasmDispatch(this._handle, "configure", { ignoredWords: Array.from(this.ignoredWords) });
+    this._dispatch("configure", { ignoredWords: Array.from(this.ignoredWords) });
     this._queueSync("ignoreRemove", "ignoreAdd", key);
     this._emitTelemetry({ kind: "dict_unignore", before_word: key, after_word: key });
   };
@@ -796,7 +858,7 @@
     var prev = Array.from(this.ignoredWords);
     this.ignoredWords.clear();
     this.saveIgnoredWords();
-    _wasmDispatch(this._handle, "configure", { ignoredWords: [] });
+    this._dispatch("configure", { ignoredWords: [] });
     if (this.remote && prev.length) {
       var q = this._readSyncQueue();
       prev.forEach(function (w) {
@@ -816,7 +878,7 @@
     var stored = this._readStore(this.storageKey, []);
     this.customWords = new Set(Array.isArray(stored) ? stored.map(spellingKey).filter(Boolean) : []);
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { customWords: Array.from(this.customWords) });
+      this._dispatch("configure", { customWords: Array.from(this.customWords) });
     }
   };
 
@@ -827,7 +889,7 @@
   Checker.prototype.loadPersonalStyle = function () {
     var stored = this._readStore(this.personalStyleStorageKey, null);
     if (stored && typeof stored === "object") {
-      var check = PersonalStyle.validate(stored);
+      var check = _wasmDispatchOn(this._requireAlive(), 0, "validatePersonalStyle", { bundle: stored });
       if (check.valid) {
         this.personalStyle = Object.assign({ schemaVersion: 1 }, stored);
       }
@@ -843,7 +905,7 @@
       preferredForms: [],
       consistencyRules: [],
     }, bundle);
-    _wasmDispatch(this._handle, "configure", { personalStyle: normalized });
+    this._dispatch("configure", { personalStyle: normalized });
     this.personalStyle = normalized;
     if (!opts || opts.persist !== false) {
       this._writeStore(this.personalStyleStorageKey, this.personalStyle);
@@ -859,7 +921,7 @@
     var key = spellingKey(String(word));
     this.customWords.add(key);
     this.saveCustomDict();
-    _wasmDispatch(this._handle, "configure", { customWords: Array.from(this.customWords) });
+    this._dispatch("configure", { customWords: Array.from(this.customWords) });
     this._queueSync("add", "remove", key);
     this._emitTelemetry({ kind: "dict_add", before_word: key, after_word: key });
   };
@@ -868,7 +930,7 @@
     var key = spellingKey(String(word));
     this.customWords.delete(key);
     this.saveCustomDict();
-    _wasmDispatch(this._handle, "configure", { customWords: Array.from(this.customWords) });
+    this._dispatch("configure", { customWords: Array.from(this.customWords) });
     this._queueSync("remove", "add", key);
   };
 
@@ -888,7 +950,7 @@
     });
     if (addedWords.length) {
       this.saveCustomDict();
-      _wasmDispatch(this._handle, "configure", { customWords: Array.from(this.customWords) });
+      this._dispatch("configure", { customWords: Array.from(this.customWords) });
       if (this.remote) {
         var q = this._readSyncQueue();
         addedWords.forEach(function (w) {
@@ -920,7 +982,11 @@
         re.lastIndex = 0;
         var m;
         while ((m = re.exec(text)) !== null) {
-          if (m[0].length === 0) { re.lastIndex++; continue; }
+          if (m[0].length === 0) {
+            var cp = text.codePointAt(re.lastIndex);
+            re.lastIndex += (cp !== undefined && cp > 0xFFFF) ? 2 : 1;
+            continue;
+          }
           ranges.push([m.index, m.index + m[0].length]);
         }
       });
@@ -953,7 +1019,17 @@
     if (typeof opts.force === "boolean") out.force = opts.force;
     if (Array.isArray(opts.originGroups)) out.originGroups = opts.originGroups;
     if (typeof text === "string") {
-      out.excludeRanges = this.excludedRanges(text, opts);
+      var hasExplicitNull = opts.exclude === null || (opts.exclude === undefined && this.exclude === null && opts.excludeMode === "none");
+      if (opts.exclude === null || opts.excludeMode === "none") {
+        out.excludeMode = "none";
+      } else {
+        out.excludeMode = opts.excludeMode || "core";
+        var customRanges = this.excludedRanges(text, opts);
+        if (customRanges.length) {
+          out.excludeRanges = customRanges;
+        }
+      }
+      void hasExplicitNull;
     }
     return out;
   };
@@ -961,30 +1037,30 @@
   // ---------- Rust-backed analysis API ----------
 
   Checker.prototype.availableCheckers = function () {
-    return _wasmDispatch(this._handle, "availableCheckers", {});
+    return this._dispatch("availableCheckers", {});
   };
 
   Checker.prototype.resolveCheckers = function (opts) {
-    return _wasmDispatch(this._handle, "resolveCheckers", {
+    return this._dispatch("resolveCheckers", {
       opts: this._serializeOpts(null, opts),
     });
   };
 
   Checker.prototype.resolveRules = function (opts) {
-    return _wasmDispatch(this._handle, "resolveRules", {
+    return this._dispatch("resolveRules", {
       opts: this._serializeOpts(null, opts),
     });
   };
 
   Checker.prototype.sectionRank = function (opts) {
-    return _wasmDispatch(this._handle, "sectionRank", {
+    return this._dispatch("sectionRank", {
       opts: this._serializeOpts(null, opts),
     });
   };
 
   Checker.prototype.dictHas = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "dictHas", {
+    return this._dispatch("dictHas", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
@@ -992,7 +1068,7 @@
 
   Checker.prototype.classify = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "classify", {
+    return this._dispatch("classify", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
@@ -1000,20 +1076,20 @@
 
   Checker.prototype.tokenOk = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "tokenOk", {
+    return this._dispatch("tokenOk", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
   };
 
   Checker.prototype.rankOf = function (norm) {
-    var r = _wasmDispatch(this._handle, "rankOf", { norm: String(norm || "") });
+    var r = this._dispatch("rankOf", { norm: String(norm || "") });
     if (!r || !r.loaded) return null;
     return r.rank === null || r.rank === undefined ? Infinity : r.rank;
   };
 
   Checker.prototype.lmCost = function (prevLower, lower) {
-    return _wasmDispatch(this._handle, "lmCost", {
+    return this._dispatch("lmCost", {
       prev: prevLower || null,
       word: String(lower || ""),
     });
@@ -1021,7 +1097,7 @@
 
   Checker.prototype.suggest = function (word, limit, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "suggest", {
+    return this._dispatch("suggest", {
       word: String(word || ""),
       limit: limit || 3,
       opts: opts ? this._serializeOpts(null, opts) : null,
@@ -1030,7 +1106,7 @@
 
   Checker.prototype.pickCorrection = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "pickCorrection", {
+    return this._dispatch("pickCorrection", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
@@ -1042,7 +1118,7 @@
 
   Checker.prototype.pickRegionFix = function (left, right, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "pickRegionFix", {
+    return this._dispatch("pickRegionFix", {
       left: String(left || ""),
       right: String(right || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
@@ -1052,7 +1128,7 @@
   Checker.prototype.decodePhraseWindow = function (rawPhrase, opts) {
     this._syncVolatileToRust();
     opts = opts || {};
-    return _wasmDispatch(this._handle, "decodePhraseWindow", {
+    return this._dispatch("decodePhraseWindow", {
       rawPhrase: String(rawPhrase || ""),
       leftContext: opts.leftContext || null,
       rightContext: opts.rightContext || null,
@@ -1064,7 +1140,7 @@
 
   Checker.prototype.findProtectedSpans = function (text, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "findProtectedSpans", {
+    return this._dispatch("findProtectedSpans", {
       text: String(text || ""),
       opts: this._serializeOpts(String(text || ""), opts),
     });
@@ -1073,7 +1149,7 @@
   Checker.prototype.analyze = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "analyze", {
+    return this._dispatch("analyze", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -1082,7 +1158,7 @@
   Checker.prototype.nearestMisspellingBehind = function (text, caret, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "nearestMisspellingBehind", {
+    return this._dispatch("nearestMisspellingBehind", {
       text: str,
       caret: caret,
       opts: this._serializeOpts(str, opts),
@@ -1094,7 +1170,7 @@
     var str = String(text || "");
     var cleanOpts = Object.assign({}, opts || {});
     delete cleanOpts.caret;
-    return _wasmDispatch(this._handle, "localFix", {
+    return this._dispatch("localFix", {
       text: str,
       opts: this._serializeOpts(str, cleanOpts),
     });
@@ -1102,7 +1178,7 @@
 
   Checker.prototype.capsStartCase = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "capsStartCase", {
+    return this._dispatch("capsStartCase", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
@@ -1111,7 +1187,7 @@
   Checker.prototype.capsObservations = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "capsObservations", {
+    return this._dispatch("capsObservations", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -1120,7 +1196,7 @@
   Checker.prototype.capsReport = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "capsReport", {
+    return this._dispatch("capsReport", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -1129,7 +1205,7 @@
   Checker.prototype.capsChanges = function (text, styleId, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "capsChanges", {
+    return this._dispatch("capsChanges", {
       text: str,
       styleId: String(styleId || ""),
       opts: this._serializeOpts(str, opts),
@@ -1137,7 +1213,7 @@
   };
 
   Checker.prototype.applyCapsChanges = function (text, changes) {
-    return _wasmDispatch(this._handle, "applyCapsChanges", {
+    return this._dispatch("applyCapsChanges", {
       text: String(text || ""),
       changes: changes || [],
     });
@@ -1146,7 +1222,7 @@
   Checker.prototype.convertCaps = function (text, styleId, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "convertCaps", {
+    return this._dispatch("convertCaps", {
       text: str,
       styleId: String(styleId || ""),
       opts: this._serializeOpts(str, opts),
@@ -1156,7 +1232,7 @@
   Checker.prototype.capsDepartures = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "capsDepartures", {
+    return this._dispatch("capsDepartures", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -1164,7 +1240,7 @@
 
   Checker.prototype.concordance = function (text, word, opts) {
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "concordance", {
+    return this._dispatch("concordance", {
       text: str,
       word: String(word || ""),
       opts: this._serializeOpts(str, opts),
@@ -1175,7 +1251,7 @@
     this._syncVolatileToRust();
     opts = opts || {};
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "repetitionReport", {
+    return this._dispatch("repetitionReport", {
       text: str,
       minLength: opts.minLength || 3,
       limit: opts.limit || 25,
@@ -1184,17 +1260,17 @@
   };
 
   Checker.prototype.wordOrigin = function (word) {
-    return _wasmDispatch(this._handle, "wordOrigin", { word: String(word || "") });
+    return this._dispatch("wordOrigin", { word: String(word || "") });
   };
 
   Checker.prototype.angloSuggestions = function (word) {
-    return _wasmDispatch(this._handle, "angloSuggestions", { word: String(word || "") });
+    return this._dispatch("angloSuggestions", { word: String(word || "") });
   };
 
   Checker.prototype.originReport = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "originReport", {
+    return this._dispatch("originReport", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -1206,7 +1282,7 @@
     var spans = Array.isArray(existingIssues)
       ? existingIssues.map(function (it) { return [it.start, it.end]; })
       : null;
-    return _wasmDispatch(this._handle, "originMarks", {
+    return this._dispatch("originMarks", {
       text: str,
       opts: this._serializeOpts(str, opts),
       existingIssueSpans: spans,
@@ -1214,12 +1290,12 @@
   };
 
   Checker.prototype.wordAncestry = function (word) {
-    return _wasmDispatch(this._handle, "wordAncestry", { word: String(word || "") });
+    return this._dispatch("wordAncestry", { word: String(word || "") });
   };
 
   Checker.prototype.lookupSynonyms = function (word, opts) {
     opts = opts || {};
-    return _wasmDispatch(this._handle, "lookupSynonyms", {
+    return this._dispatch("lookupSynonyms", {
       word: String(word || ""),
       prevWord: opts.prevWord ? String(opts.prevWord) : "",
     });
@@ -1227,11 +1303,16 @@
 
   Checker.prototype.loadThesaurus = function () {
     var self = this;
+    if (!self._handle || !self._wasmInstance) {
+      return Promise.reject(new Error("McPhee: checker has been destroyed"));
+    }
     if (self.thesaurus) return Promise.resolve(self.thesaurus);
     if (self._thesaurusPromise) return self._thesaurusPromise;
     if (!self.thesaurusUrl) {
       return Promise.reject(new Error("McPhee: thesaurusUrl is not configured"));
     }
+    var ownerInst = self._wasmInstance;
+    var ownerHandle = self._handle;
     self._thesaurusPromise = fetch(self.thesaurusUrl).then(function (r) {
       if (!r.ok) {
         throw new Error("McPhee: failed to load thesaurus " + self.thesaurusUrl + " (HTTP " + r.status + ")");
@@ -1240,7 +1321,12 @@
         ? r.arrayBuffer().then(function (b) { return new Uint8Array(b); })
         : r.text().then(function (t) { return _utf8Encoder.encode(t); });
     }).then(function (bytes) {
-      var res = _wasmLoadAsset(self._handle, "thesaurus", bytes);
+      if (!self._handle || self._handle !== ownerHandle || self._wasmInstance !== ownerInst) {
+        throw new Error("McPhee: checker was destroyed while loading thesaurus");
+      }
+      var res = _wasmLoadAssetOn(ownerInst.exports, ownerHandle, "thesaurus", bytes);
+      self.stats.thesaurusRoots = res.roots || 0;
+      self.stats.thesaurusVerbs = res.verbs || 0;
       self.thesaurus = {
         roots: { size: res.roots || 0 },
         verbs: { size: res.verbs || 0 },
@@ -1341,6 +1427,9 @@
     if (!options || !options.affUrl || !options.dicUrl) {
       return Promise.reject(new Error("McPhee.create requires { affUrl, dicUrl }"));
     }
+    if (!!options.affUrl2026 !== !!options.dicUrl2026) {
+      return Promise.reject(new Error("McPhee.create requires both affUrl2026 and dicUrl2026 when configuring the 2026 dictionary"));
+    }
     var loads = [
       initWasm(options),
       fetchBytes(options.affUrl),
@@ -1372,32 +1461,41 @@
       loads.push(fetchBytes(options.namesUrl));
     }
     return Promise.all(loads).then(function (parts) {
-      var exports = parts[0].exports;
-      var handle = exports.mcphee_create();
-      _wasmLoadDict(handle, false, parts[1], parts[2]);
-      if (idx2026 >= 0) {
-        _wasmLoadDict(handle, true, parts[idx2026], parts[idx2026 + 1]);
+      var wasmInstance = parts[0];
+      var exports = wasmInstance.exports;
+      var handle = exports.mcphee_create() >>> 0;
+      if (!handle) {
+        throw new Error("McPhee: failed to allocate WASM engine handle");
       }
-      if (idxFreq >= 0 && parts[idxFreq]) {
-        _wasmLoadAsset(handle, "freq", parts[idxFreq]);
+      try {
+        _wasmLoadDictOn(exports, handle, false, parts[1], parts[2]);
+        if (idx2026 >= 0) {
+          _wasmLoadDictOn(exports, handle, true, parts[idx2026], parts[idx2026 + 1]);
+        }
+        if (idxFreq >= 0 && parts[idxFreq]) {
+          _wasmLoadAssetOn(exports, handle, "freq", parts[idxFreq]);
+        }
+        if (idxBigrams >= 0 && parts[idxBigrams]) {
+          _wasmLoadAssetOn(exports, handle, "bigrams", parts[idxBigrams]);
+        }
+        if (idxOrigins >= 0 && parts[idxOrigins]) {
+          _wasmLoadAssetOn(exports, handle, "origins", parts[idxOrigins]);
+        }
+        if (idxNames >= 0 && parts[idxNames]) {
+          _wasmLoadAssetOn(exports, handle, "names", parts[idxNames]);
+        }
+        if (typeof options.thesaurus === "string" && options.thesaurus) {
+          _wasmLoadAssetOn(exports, handle, "thesaurus", _utf8Encoder.encode(options.thesaurus));
+        }
+        var stats = _wasmDispatchOn(exports, handle, "stats", {});
+        var checker = new Checker(wasmInstance, handle, options, stats);
+        if (checker.remote && options.autoSync !== false) {
+          checker.syncRemote();
+        }
+        return checker;
+      } catch (err) {
+        exports.mcphee_destroy(handle);
+        throw err;
       }
-      if (idxBigrams >= 0 && parts[idxBigrams]) {
-        _wasmLoadAsset(handle, "bigrams", parts[idxBigrams]);
-      }
-      if (idxOrigins >= 0 && parts[idxOrigins]) {
-        _wasmLoadAsset(handle, "origins", parts[idxOrigins]);
-      }
-      if (idxNames >= 0 && parts[idxNames]) {
-        _wasmLoadAsset(handle, "names", parts[idxNames]);
-      }
-      if (typeof options.thesaurus === "string" && options.thesaurus) {
-        _wasmLoadAsset(handle, "thesaurus", _utf8Encoder.encode(options.thesaurus));
-      }
-      var stats = _wasmDispatch(handle, "stats", {});
-      var checker = new Checker(handle, options, stats);
-      if (checker.remote && options.autoSync !== false) {
-        checker.syncRemote();
-      }
-      return checker;
     });
   }

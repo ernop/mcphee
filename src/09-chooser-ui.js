@@ -44,30 +44,42 @@
     if (typeof self.contextualSynonyms !== "function") {
       return Promise.reject(new Error("Contextual AI synonyms are not configured."));
     }
-    return Promise.resolve(self.contextualSynonyms({
-      word: params.word,
-      sentence: params.sentence || "",
-      slot: params.slot || "base",
-      slotLabel: params.slotLabel || "",
-      origin: params.origin || null,
-    })).then(function (raw) {
+    // Always ensure the thesaurus is loaded before normalizing contextual synonyms in Rust.
+    var ensureThesaurus = self.thesaurus ? Promise.resolve(self.thesaurus) : self.loadThesaurus();
+    return Promise.all([
+      ensureThesaurus,
+      Promise.resolve(self.contextualSynonyms({
+        word: params.word,
+        sentence: params.sentence || "",
+        slot: params.slot || "base",
+        slotLabel: params.slotLabel || "",
+        origin: params.origin || null,
+      })),
+    ]).then(function (pair) {
+      var raw = pair[1];
       var groups;
       var model = "";
+      if (raw && typeof raw === "object" && typeof raw.content === "string") {
+        if (typeof raw.model === "string") model = raw.model;
+        raw = raw.content;
+      }
       if (typeof raw === "string") {
-        groups = _wasmDispatch(self._handle, "normalizeContextualSynonyms", {
+        groups = self._dispatch("normalizeContextualSynonyms", {
           word: params.word,
           rawText: raw,
         });
         if (!groups) {
           throw new Error("Model returned non-JSON contextual synonyms.");
         }
-        try {
-          var parsedStr = JSON.parse(raw);
-          if (parsedStr && typeof parsedStr.model === "string") model = parsedStr.model;
-        } catch (e) { /* optional model field */ }
+        if (!model) {
+          try {
+            var parsedStr = JSON.parse(raw);
+            if (parsedStr && typeof parsedStr.model === "string") model = parsedStr.model;
+          } catch (e) { /* optional model field */ }
+        }
       } else if (raw && typeof raw === "object") {
         if (typeof raw.model === "string") model = raw.model;
-        groups = _wasmDispatch(self._handle, "normalizeContextualSynonyms", {
+        groups = self._dispatch("normalizeContextualSynonyms", {
           word: params.word,
           payload: raw,
         });
@@ -273,7 +285,8 @@
     }
 
     var loadedResult = null;
-    aiBtn.addEventListener("click", function () {
+    aiBtn.addEventListener("click", function (ev) {
+      if (ev && ev.isTrusted === false) return;
       if (typeof self.contextualSynonyms !== "function") return;
       aiBtn.disabled = true;
       aiSection.style.display = "";

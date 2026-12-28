@@ -6,13 +6,13 @@
 set -e
 ROOT="$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)"
 DEST="$(CDPATH= cd -- "$(dirname "$0")" && pwd)"
-if [ ! -f "$ROOT/mcphee_core.wasm" ]; then
+if ! node "$ROOT/scripts/build.js" --check-wasm >/dev/null 2>&1; then
   sh "$ROOT/scripts/build-wasm.sh"
 fi
 node "$ROOT/scripts/build.js"
-cp "$ROOT/mcphee.js" "$DEST/mcphee.js"
-cp "$ROOT/mcphee.css" "$DEST/mcphee.css"
-cp "$ROOT/mcphee_core.wasm" "$DEST/mcphee_core.wasm"
+install -m 0644 "$ROOT/mcphee.js" "$DEST/mcphee.js"
+install -m 0644 "$ROOT/mcphee.css" "$DEST/mcphee.css"
+install -m 0644 "$ROOT/mcphee_core.wasm" "$DEST/mcphee_core.wasm"
 mkdir -p "$DEST/vendor/typo" "$DEST/vendor/wordfreq" "$DEST/vendor/names" "$DEST/vendor/etymology"
 rm -f "$DEST/vendor/typo/typo.min.js"
 cp "$ROOT/vendor/typo/en_US.aff" "$DEST/vendor/typo/"

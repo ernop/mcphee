@@ -11,9 +11,11 @@ use crate::repetition::{
     find_word_repetition_issues, ConcordanceResult, RepetitionReport, TokenWord,
 };
 use crate::spec::{McPheeSpec, OriginMeta};
+#[cfg(feature = "android-api")]
+use crate::style::KIND_STYLE_CONSISTENCY;
 use crate::style::{
     is_plain_standard_token, validate_personal_style, PersonalFormIndex, PersonalStyleBundle,
-    ProtectedFormSpan, StyleValidationResult, KIND_STYLE_CONSISTENCY, KIND_STYLE_PREFERENCE,
+    ProtectedFormSpan, StyleValidationResult, KIND_STYLE_PREFERENCE,
 };
 use crate::text::{
     classify_space_run, correction_style, edit_distance, is_ascii_word, is_lower_ascii_word,
@@ -47,6 +49,7 @@ const ID_LITERAL_PREV_WORDS: &[&str] = &[
     "ticket", "issue", "item", "field", "client",
 ];
 
+#[cfg(feature = "android-api")]
 const TINY_SPLIT_FILLERS: &[&str] = &["er", "eh", "oh", "ah", "um", "hm", "mm", "uh"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,10 +183,13 @@ pub struct LocalFixResult {
     pub word_changes: Vec<WordChangeDto>,
     pub space_runs: usize,
     pub edits: Vec<PlannedEdit>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grammar_failure: Option<String>,
 }
 
 // ---------- Android-shaped grouped analysis DTOs ----------
 
+#[cfg(feature = "android-api")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidFix {
@@ -197,6 +203,7 @@ pub struct AndroidFix {
     pub from: Option<String>,
 }
 
+#[cfg(feature = "android-api")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidSpan {
@@ -205,6 +212,7 @@ pub struct AndroidSpan {
     pub value: String,
 }
 
+#[cfg(feature = "android-api")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidIssue {
@@ -232,6 +240,7 @@ pub struct AndroidIssue {
     pub section_order: i32,
 }
 
+#[cfg(feature = "android-api")]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidIssueCounts {
@@ -249,6 +258,7 @@ pub struct AndroidIssueCounts {
     pub other: usize,
 }
 
+#[cfg(feature = "android-api")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidAnalysis {
@@ -259,6 +269,7 @@ pub struct AndroidAnalysis {
     pub grammar_failure: Option<String>,
 }
 
+#[cfg(feature = "android-api")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidBackwardFix {
@@ -275,6 +286,7 @@ pub struct AndroidBackwardFix {
     pub alternatives: Vec<AndroidFix>,
 }
 
+#[cfg(feature = "android-api")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidImeCheck {
@@ -282,6 +294,7 @@ pub struct AndroidImeCheck {
     pub backward_fix: AndroidBackwardFix,
 }
 
+#[cfg(feature = "android-api")]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AndroidLocalFixPlan {
@@ -289,6 +302,8 @@ pub struct AndroidLocalFixPlan {
     pub edits: Vec<AndroidFix>,
     pub word_change_count: usize,
     pub space_runs: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grammar_failure: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -394,8 +409,6 @@ pub struct McPheeEngine {
     pub snippets: Vec<SnippetEntry>,
     pub personal_style: PersonalStyleBundle,
     pub personal_form_index: PersonalFormIndex,
-
-    last_spell_dict_ids: Vec<String>,
 }
 
 impl Default for McPheeEngine {
@@ -442,16 +455,21 @@ impl McPheeEngine {
             snippets: Vec::new(),
             personal_style,
             personal_form_index,
-            last_spell_dict_ids: Vec::new(),
         }
     }
 
-    pub fn load_primary_dict_bytes(&mut self, aff: &[u8], dic: &[u8]) {
-        self.primary_dict = Some(Arc::new(HunspellDict::parse_bytes("primary", aff, dic)));
+    pub fn load_primary_dict_bytes(&mut self, aff: &[u8], dic: &[u8]) -> Result<usize, String> {
+        let dict = HunspellDict::parse_bytes("primary", aff, dic)?;
+        let count = dict.exact_count();
+        self.primary_dict = Some(Arc::new(dict));
+        Ok(count)
     }
 
-    pub fn load_dict_2026_bytes(&mut self, aff: &[u8], dic: &[u8]) {
-        self.dict_2026 = Some(Arc::new(HunspellDict::parse_bytes("y2026", aff, dic)));
+    pub fn load_dict_2026_bytes(&mut self, aff: &[u8], dic: &[u8]) -> Result<usize, String> {
+        let dict = HunspellDict::parse_bytes("y2026", aff, dic)?;
+        let count = dict.exact_count();
+        self.dict_2026 = Some(Arc::new(dict));
+        Ok(count)
     }
 
     pub fn set_primary_dict(&mut self, dict: Arc<HunspellDict>) {
@@ -515,7 +533,7 @@ impl McPheeEngine {
         Ok(())
     }
 
-    pub fn set_user_forms(&mut self, custom_forms: &[String], contact_forms: &[String]) {
+    pub fn set_custom_forms(&mut self, custom_forms: &[String]) {
         self.custom_display.clear();
         for raw in custom_forms {
             let trimmed = raw.trim();
@@ -527,6 +545,12 @@ impl McPheeEngine {
                 .entry(key)
                 .or_insert_with(|| trimmed.to_string());
         }
+        // Remove any contact display entries superseded by explicit custom forms.
+        self.contact_display
+            .retain(|k, _| !self.custom_display.contains_key(k));
+    }
+
+    pub fn set_contact_forms(&mut self, contact_forms: &[String]) {
         self.contact_display.clear();
         self.contact_by_letters.clear();
         for raw in contact_forms {
@@ -551,10 +575,15 @@ impl McPheeEngine {
         }
     }
 
+    pub fn set_user_forms(&mut self, custom_forms: &[String], contact_forms: &[String]) {
+        self.set_custom_forms(custom_forms);
+        self.set_contact_forms(contact_forms);
+    }
+
     // ---------- Checker catalog & resolution ----------
 
     pub fn available_checkers(&self) -> Vec<CheckerCatalogItem> {
-        let mut list = Vec::with_capacity(11);
+        let mut list = Vec::with_capacity(12);
         if self.dict_2026.is_some() {
             list.push(CheckerCatalogItem {
                 id: "spell2026".into(),
@@ -567,12 +596,25 @@ impl McPheeEngine {
                 params: HashMap::new(),
             });
         }
+        if self.primary_dict.is_some() {
+            list.push(CheckerCatalogItem {
+                id: "spell".into(),
+                kind: "spell".into(),
+                dict_id: Some("primary".into()),
+                rule: "misspelled".into(),
+                label: "misspellings (pink)".into(),
+                enabled: true,
+                order: 1,
+                params: HashMap::new(),
+            });
+        }
+        #[cfg(feature = "harper")]
         list.push(CheckerCatalogItem {
-            id: "spell".into(),
-            kind: "spell".into(),
-            dict_id: Some("primary".into()),
-            rule: "misspelled".into(),
-            label: "misspellings (pink)".into(),
+            id: "harper".into(),
+            kind: "grammar".into(),
+            dict_id: None,
+            rule: "grammar".into(),
+            label: "English grammar (Harper)".into(),
             enabled: true,
             order: 1,
             params: HashMap::new(),
@@ -727,6 +769,7 @@ impl McPheeEngine {
                 "caps" => prof.caps,
                 "doublespace" => prof.doublespace,
                 "origin" => prof.origin,
+                "grammar" => true,
                 _ => false,
             };
             if c.id == "spell" && has_2026 {
@@ -856,32 +899,29 @@ impl McPheeEngine {
     }
 
     fn dicts_for_opts<'a>(&'a self, opts: Option<&AnalyzeOpts>) -> Result<Vec<&'a HunspellDict>, String> {
-        if let Some(o) = opts {
-            let checkers = self.resolve_checkers(o)?;
-            return Ok(self.spell_dicts_of(&checkers));
-        }
-        if !self.last_spell_dict_ids.is_empty() {
-            let mut out = Vec::new();
-            for id in &self.last_spell_dict_ids {
-                if id == "y2026" {
-                    if let Some(d) = &self.dict_2026 {
-                        out.push(d.as_ref());
-                    }
-                } else if id == "primary" {
-                    if let Some(d) = &self.primary_dict {
-                        out.push(d.as_ref());
-                    }
-                }
-            }
-            if !out.is_empty() {
-                return Ok(out);
-            }
-        }
-        let checkers = self.resolve_checkers(&AnalyzeOpts::default())?;
+        let checkers = match opts {
+            Some(o) => self.resolve_checkers(o)?,
+            None => self.resolve_checkers(&AnalyzeOpts::default())?,
+        };
         Ok(self.spell_dicts_of(&checkers))
     }
 
     // ---------- Dictionary & word classification ----------
+
+    #[inline]
+    fn is_custom_or_extra(&self, lower: &str) -> bool {
+        self.custom_words.contains(lower)
+            || self.extra_words.contains(lower)
+            || self.personal_form_index.custom_word_keys.contains(lower)
+    }
+
+    #[inline]
+    fn is_no_suggest_candidate(&self, cand: &str, dicts: &[&HunspellDict]) -> bool {
+        cand.split_whitespace().any(|part| {
+            let low = spelling_key(part);
+            dicts.iter().any(|d| d.is_no_suggest_lower(&low))
+        })
+    }
 
     fn dict_has_inner(&self, word: &str, dicts: &[&HunspellDict]) -> bool {
         if self.spec.vocab_lower.contains(word) || self.spec.vocab_cased_exact.contains(word) {
@@ -902,6 +942,9 @@ impl McPheeEngine {
         if let Some(v) = self.personal_typos.get(lower) {
             return Some((v.as_str(), "personal_typo"));
         }
+        if let Some(v) = self.personal_form_index.bundle_typos.get(lower) {
+            return Some((v.as_str(), "personal_typo"));
+        }
         if let Some(v) = self.autofix_map.get(lower) {
             return Some((v.as_str(), "common_typo"));
         }
@@ -913,10 +956,11 @@ impl McPheeEngine {
             return "ok";
         }
         let lower = spelling_key(word);
-        if self.custom_words.contains(&lower) || self.extra_words.contains(&lower) {
+        if self.is_custom_or_extra(&lower) {
             return "ok";
         }
-        if self.personal_typos.contains_key(&lower)
+        if (self.personal_typos.contains_key(&lower)
+            || self.personal_form_index.bundle_typos.contains_key(&lower))
             && (word == word.to_lowercase() || is_title_case(word))
         {
             return "misspelled";
@@ -962,7 +1006,7 @@ impl McPheeEngine {
         if !is_ascii_word(word) {
             return false;
         }
-        if self.custom_words.contains(&lower) || self.extra_words.contains(&lower) {
+        if self.is_custom_or_extra(&lower) {
             return true;
         }
         let plain = normalize_plain(word);
@@ -1145,10 +1189,10 @@ impl McPheeEngine {
             if cand.len() == 1 && cand != "a" && cand != "i" {
                 return;
             }
-            if self.dict_has_inner(cand, dicts)
-                || self.custom_words.contains(cand)
-                || self.extra_words.contains(cand)
-            {
+            if self.is_no_suggest_candidate(cand, dicts) {
+                return;
+            }
+            if self.dict_has_inner(cand, dicts) || self.is_custom_or_extra(cand) {
                 seen.insert(cand.to_string());
                 out.push(cand.to_string());
                 return;
@@ -1235,13 +1279,17 @@ impl McPheeEngine {
         let mut two_by_text: HashMap<String, SplitCand> = HashMap::new();
 
         let max_single_anchor_cost = 2501.0_f64.ln();
+        let token_suggestable = |tok: &str| -> bool {
+            self.token_ok_inner(tok, dicts) && !self.is_no_suggest_candidate(tok, dicts)
+        };
+
         // 1. Pure missing-space 2-word splits ("ofthe" -> "of the", "infront" -> "in front").
         //    When the user's exact typed letters already partition into two valid words, never drop
         //    a typed v/b/n letter to invent a competing split (e.g. "infront" -> "I front").
         for i in 1..lower.len() {
             let a = &lower[..i];
             let b = &lower[i..];
-            if !self.token_ok_inner(a, dicts) || !self.token_ok_inner(b, dicts) {
+            if !token_suggestable(a) || !token_suggestable(b) {
                 continue;
             }
             let cost = self.word_freq_cost(a) + self.word_freq_cost(b);
@@ -1270,7 +1318,7 @@ impl McPheeEngine {
             }
             let a = &lower[..i];
             let b = &lower[i + 1..];
-            if !self.token_ok_inner(a, dicts) || !self.token_ok_inner(b, dicts) {
+            if !token_suggestable(a) || !token_suggestable(b) {
                 continue;
             }
             let a_cost = self.word_freq_cost(a);
@@ -1315,7 +1363,7 @@ impl McPheeEngine {
                 }
                 let a = &lower[..i];
                 let b = &lower[i + 1..];
-                if self.token_ok_inner(b, dicts) && a.len() >= 3 {
+                if token_suggestable(b) && a.len() >= 3 {
                     let b_cost = self.word_freq_cost(b);
                     if b_cost <= max_anchor_cost {
                         for a_fix in self.edit_distance_1_words(a, dicts) {
@@ -1333,7 +1381,7 @@ impl McPheeEngine {
                         }
                     }
                 }
-                if self.token_ok_inner(a, dicts) && b.len() >= 3 {
+                if token_suggestable(a) && b.len() >= 3 {
                     let a_cost = self.word_freq_cost(a);
                     if a_cost <= max_anchor_cost {
                         for b_fix in self.edit_distance_1_words(b, dicts) {
@@ -1365,13 +1413,13 @@ impl McPheeEngine {
             let max_common_cost = 2501.0_f64.ln();
             for p in 1..lower.len().saturating_sub(1) {
                 let w1 = &lower[..p];
-                if !self.token_ok_inner(w1, dicts) || self.word_freq_cost(w1) > max_common_cost {
+                if !token_suggestable(w1) || self.word_freq_cost(w1) > max_common_cost {
                     continue;
                 }
                 for q in (p + 1)..lower.len() {
                     let w2 = &lower[p..q];
                     let w3 = &lower[q..];
-                    if !self.token_ok_inner(w2, dicts) || !self.token_ok_inner(w3, dicts) {
+                    if !token_suggestable(w2) || !token_suggestable(w3) {
                         continue;
                     }
                     if self.word_freq_cost(w2) > max_common_cost
@@ -1409,7 +1457,7 @@ impl McPheeEngine {
 
         let mut seen: HashSet<String> = HashSet::with_capacity(64);
         let mut out: Vec<String> = Vec::with_capacity(48);
-        let mut push_cand = |cand: &str| {
+        let mut push_cand = |cand: &str, allow_no_suggest: bool| {
             if cand.is_empty() {
                 return;
             }
@@ -1420,17 +1468,20 @@ impl McPheeEngine {
             if norm.len() == 1 && norm != "a" && norm != "i" {
                 return;
             }
+            if !allow_no_suggest && self.is_no_suggest_candidate(&norm, dicts) {
+                return;
+            }
             seen.insert(norm);
             out.push(cand.to_string());
         };
 
         let mapped_entry = self.lookup_autofix(&lower);
-        if let Some((to, _)) = mapped_entry {
-            push_cand(to);
+        if let Some((to, src)) = mapped_entry {
+            push_cand(to, src == "personal_typo");
         }
 
         for e1 in self.edit_distance_1_words(&lower, dicts) {
-            push_cand(&e1);
+            push_cand(&e1, false);
         }
 
         let mut rep_hits = Vec::new();
@@ -1438,52 +1489,65 @@ impl McPheeEngine {
             rep_hits.clear();
             d.collect_rep_matches(&lower, &mut rep_hits);
             for h in &rep_hits {
-                push_cand(h);
+                push_cand(h, false);
             }
             d.collect_osa_max2(&lower, |cand, _dist| {
-                push_cand(cand);
+                push_cand(cand, false);
             });
         }
 
         let splits = self.split_candidates(&lower, dicts);
         for sp in splits.iter().take(4) {
-            push_cand(&sp.text);
+            push_cand(&sp.text, false);
         }
 
         let mapped_key = mapped_entry.map(|(to, _)| spelling_key(to));
 
-        out.sort_by(|a, b| {
-            let aa = spelling_key(a);
-            let bb = spelling_key(b);
-            let ma = usize::from(mapped_key.as_deref() != Some(aa.as_str()));
-            let mb = usize::from(mapped_key.as_deref() != Some(bb.as_str()));
-            if ma != mb {
-                return ma.cmp(&mb);
-            }
-            let da = edit_distance(&lower, &aa);
-            let db = edit_distance(&lower, &bb);
-            if da != db {
-                return da.cmp(&db);
-            }
-            let fa = self.candidate_freq_cost(&aa);
-            let fb = self.candidate_freq_cost(&bb);
-            if !aa.contains(' ') && !bb.contains(' ') && da == 1 {
-                let qa = fa + (channel_cost(&self.spec, &lower, &aa) - 4.5) * 0.5;
-                let qb = fb + (channel_cost(&self.spec, &lower, &bb) - 4.5) * 0.5;
-                if (qa - qb).abs() > 1e-9 {
-                    return qa.total_cmp(&qb);
+        // Precompute one independent total-order ranking key per candidate so sorting
+        // is guaranteed transitive across mixed single-word and multi-word candidates.
+        struct RankedCand {
+            cand: String,
+            not_mapped: u8,
+            dist: usize,
+            score: f64,
+            shared: usize,
+        }
+        let mut ranked: Vec<RankedCand> = out
+            .into_iter()
+            .map(|cand| {
+                let norm = spelling_key(&cand);
+                let not_mapped = u8::from(mapped_key.as_deref() != Some(norm.as_str()));
+                let dist = edit_distance(&lower, &norm);
+                let base_freq = self.candidate_freq_cost(&norm);
+                let score = if !norm.contains(' ') && dist == 1 {
+                    base_freq + (channel_cost(&self.spec, &lower, &norm) - 4.5) * 0.5
+                } else {
+                    base_freq
+                };
+                let shared = shared_prefix_suffix_len(&lower, &norm);
+                RankedCand {
+                    cand,
+                    not_mapped,
+                    dist,
+                    score,
+                    shared,
                 }
-            } else if (fa - fb).abs() > 1e-9 {
-                return fa.total_cmp(&fb);
-            }
-            shared_prefix_suffix_len(&lower, &bb)
-                .cmp(&shared_prefix_suffix_len(&lower, &aa))
-                .then_with(|| a.cmp(b))
+            })
+            .collect();
+
+        ranked.sort_by(|a, b| {
+            a.not_mapped
+                .cmp(&b.not_mapped)
+                .then_with(|| a.dist.cmp(&b.dist))
+                .then_with(|| a.score.total_cmp(&b.score))
+                .then_with(|| b.shared.cmp(&a.shared))
+                .then_with(|| a.cand.cmp(&b.cand))
         });
 
-        out.into_iter()
+        ranked
+            .into_iter()
             .take(limit)
-            .map(|s| polish_pronoun_i(&correction_style(word, &s)))
+            .map(|r| polish_pronoun_i(&correction_style(word, &r.cand)))
             .collect()
     }
 
@@ -1626,6 +1690,9 @@ impl McPheeEngine {
         let mut consider = |candidate: String| {
             let key = spelling_key(&candidate);
             if key == original_lower || seen.contains(&key) {
+                return;
+            }
+            if self.is_no_suggest_candidate(&key, dicts) {
                 return;
             }
             if edit_distance(&original_lower, &key) > 1 {
@@ -1836,13 +1903,15 @@ impl McPheeEngine {
 
             let chunk_ok = self.token_ok_inner(chunk, dicts);
             if chunk_ok {
+                // Keep exact verbatim words even if NOSUGGEST, but never propose NOSUGGEST via edits/splits.
                 add(chunk.to_string(), 0.0, 0);
             }
-            if let Some((raw_mapped, _)) = self.lookup_autofix(chunk) {
+            if let Some((raw_mapped, src)) = self.lookup_autofix(chunk) {
                 let mapped = spelling_key(raw_mapped);
                 if !mapped.is_empty()
                     && !mapped.contains(' ')
                     && self.token_ok_inner(&mapped, dicts)
+                    && (src == "personal_typo" || !self.is_no_suggest_candidate(&mapped, dicts))
                 {
                     let c = channel_cost(&self.spec, chunk, &mapped).min(3.6);
                     add(mapped, c, 1);
@@ -1851,7 +1920,9 @@ impl McPheeEngine {
             if (2..=10).contains(&chunk.len()) && !chunk.contains('\'') {
                 for ap in 1..chunk.len() {
                     let with_ap = format!("{}'{}", &chunk[..ap], &chunk[ap..]);
-                    if self.token_ok_inner(&with_ap, dicts) {
+                    if self.token_ok_inner(&with_ap, dicts)
+                        && !self.is_no_suggest_candidate(&with_ap, dicts)
+                    {
                         add(with_ap, 2.6, 1);
                     }
                 }
@@ -1863,7 +1934,9 @@ impl McPheeEngine {
                         .into_iter()
                         .filter_map(|raw_s| {
                             let s = spelling_key(&raw_s);
-                            if !self.token_ok_inner(&s, dicts) {
+                            if !self.token_ok_inner(&s, dicts)
+                                || self.is_no_suggest_candidate(&s, dicts)
+                            {
                                 return None;
                             }
                             let ec = channel_cost(&self.spec, chunk, &s);
@@ -1888,6 +1961,8 @@ impl McPheeEngine {
             words: Vec<String>,
             char_edits: usize,
             space_edits: usize,
+            /// True iff the previous chunk spanned across and deleted `space_before[pos - 1]`.
+            prev_deleted_trailing_space: bool,
         }
 
         let mut beams: Vec<Vec<BeamState>> = vec![Vec::new(); l + 1];
@@ -1897,6 +1972,7 @@ impl McPheeEngine {
             words: Vec::new(),
             char_edits: 0,
             space_edits: 0,
+            prev_deleted_trailing_space: false,
         });
 
         for pos in 0..l {
@@ -1905,20 +1981,32 @@ impl McPheeEngine {
             }
             let mut states = std::mem::take(&mut beams[pos]);
             if states.len() > 1 {
-                let mut best_by_key: HashMap<(Option<String>, usize), BeamState> =
-                    HashMap::with_capacity(states.len() * 2);
+                // Keep up to 2 best distinct hypotheses per Viterbi state key so genuine
+                // second-best competing segmentations survive for margin computation.
+                states.sort_by(|a, b| a.score.total_cmp(&b.score));
+                let mut kept: Vec<BeamState> = Vec::with_capacity(states.len().min(beam_width * 2));
+                let mut counts_by_key: HashMap<(Option<String>, usize, bool), usize> =
+                    HashMap::with_capacity(states.len());
+                let mut seen_paths: HashSet<Vec<String>> = HashSet::with_capacity(states.len());
                 for st in states {
-                    let rk = (st.last_word.clone(), st.char_edits);
-                    match best_by_key.get(&rk) {
-                        Some(prev) if prev.score <= st.score => {}
-                        _ => {
-                            best_by_key.insert(rk, st);
+                    if !seen_paths.insert(st.words.clone()) {
+                        continue;
+                    }
+                    let rk = (
+                        st.last_word.clone(),
+                        st.char_edits,
+                        st.prev_deleted_trailing_space,
+                    );
+                    let cnt = counts_by_key.entry(rk).or_insert(0);
+                    if *cnt < 2 {
+                        *cnt += 1;
+                        kept.push(st);
+                        if kept.len() >= beam_width * 2 {
+                            break;
                         }
                     }
                 }
-                states = best_by_key.into_values().collect();
-                states.sort_by(|a, b| a.score.total_cmp(&b.score));
-                states.truncate(beam_width);
+                states = kept;
             }
 
             let max_end = l.min(pos + 18);
@@ -1926,22 +2014,29 @@ impl McPheeEngine {
                 let chunk = &chars[pos..end];
                 let internal_spaces = space_prefix[end] - space_prefix[pos + 1];
                 let missing_boundary = pos > 0 && !space_before[pos];
-                let shifted_at_start = missing_boundary
-                    && ((pos > 1 && space_before[pos - 1]) || (pos + 1 < l && space_before[pos + 1]));
-                let boundary_cost = if !missing_boundary {
-                    0.0
-                } else if shifted_at_start {
-                    space_shift - space_del
-                } else {
-                    space_ins
-                };
-                let step_space_cost = boundary_cost + (internal_spaces as f64) * space_del;
+                // A right-side shift credit applies ONLY when this chunk actually crosses and
+                // deletes `space_before[pos + 1]` (i.e. `pos + 1 < end`, NOT merely `< l`).
+                let shifted_from_right = pos + 1 < end && space_before[pos + 1];
                 let step_space_edits = usize::from(missing_boundary) + internal_spaces;
+                // Record whether this chunk deletes `space_before[end - 1]` so the next chunk
+                // starting at `end` knows whether a left-side shift actually occurred.
+                let chunk_deletes_trailing_space = end - pos >= 2 && space_before[end - 1];
 
                 let cands_no_edit = get_cands(chunk, false);
                 let mut cands_with_edit: Option<Vec<ChunkCand>> = None;
 
                 for cur in &states {
+                    let shifted_at_start = missing_boundary
+                        && (cur.prev_deleted_trailing_space || shifted_from_right);
+                    let boundary_cost = if !missing_boundary {
+                        0.0
+                    } else if shifted_at_start {
+                        space_shift - space_del
+                    } else {
+                        space_ins
+                    };
+                    let step_space_cost = boundary_cost + (internal_spaces as f64) * space_del;
+
                     let allow_ce = cur.char_edits < max_char_edits && step_space_edits <= 2;
                     let list: &[ChunkCand] = if allow_ce {
                         cands_with_edit.get_or_insert_with(|| get_cands(chunk, true))
@@ -1955,6 +2050,12 @@ impl McPheeEngine {
                         if cur.char_edits + cand.char_edits > max_char_edits {
                             continue;
                         }
+                        // Never split a chunk into a NOSUGGEST word via space/boundary edits.
+                        if (step_space_edits > 0 || cand.char_edits > 0)
+                            && self.is_no_suggest_candidate(&cand.word, dicts)
+                        {
+                            continue;
+                        }
                         let lm = self.lm_cost(cur.last_word.as_deref(), &cand.word);
                         let next_score = cur.score + lm + cand.edit_cost + step_space_cost;
                         let mut next_words = Vec::with_capacity(cur.words.len() + 1);
@@ -1966,6 +2067,7 @@ impl McPheeEngine {
                             words: next_words,
                             char_edits: cur.char_edits + cand.char_edits,
                             space_edits: cur.space_edits + step_space_edits,
+                            prev_deleted_trailing_space: chunk_deletes_trailing_space,
                         });
                     }
                 }
@@ -2043,10 +2145,7 @@ impl McPheeEngine {
                 }
             }
             let lower = spelling_key(&tok.value);
-            if self.ignored_words.contains(&lower)
-                || self.custom_words.contains(&lower)
-                || self.extra_words.contains(&lower)
-            {
+            if self.ignored_words.contains(&lower) || self.is_custom_or_extra(&lower) {
                 continue;
             }
             if tok.value == "s" && has_bigrams {
@@ -2088,17 +2187,30 @@ impl McPheeEngine {
                         });
                     }
                 }
-            } else if tok.value == "id" {
+            } else if tok.value == "id" && i + 1 < words.len() {
+                let next = &words[i + 1];
+                let gap_after = &text[tok.end..next.start];
+                // Strictly require inline whitespace between `id` and the following verb so
+                // punctuation/newlines (`id. like`, `id, like`, `id\nlike`) never cross clauses.
+                let inline_ws_after =
+                    !gap_after.is_empty() && gap_after.bytes().all(|b| b == b' ' || b == b'\t');
+                if !inline_ws_after {
+                    continue;
+                }
                 let prev_low = if i > 0 {
-                    spelling_key(&words[i - 1].value)
+                    let prev = &words[i - 1];
+                    let gap_before = &text[prev.end..tok.start];
+                    if !gap_before.is_empty()
+                        && gap_before.bytes().all(|b| b == b' ' || b == b'\t')
+                    {
+                        spelling_key(&prev.value)
+                    } else {
+                        String::new()
+                    }
                 } else {
                     String::new()
                 };
-                let next_low = if i + 1 < words.len() {
-                    spelling_key(&words[i + 1].value)
-                } else {
-                    String::new()
-                };
+                let next_low = spelling_key(&next.value);
                 if ID_CONTRACTION_NEXT_VERBS.contains(&next_low.as_str())
                     && !ID_LITERAL_PREV_WORDS.contains(&prev_low.as_str())
                 {
@@ -2559,16 +2671,13 @@ impl McPheeEngine {
         mapper: &SpanMapper,
         opts: &AnalyzeOpts,
     ) -> Vec<(usize, usize)> {
-        if let Some(ref u16_ranges) = opts.exclude_ranges {
-            let pairs: Vec<(usize, usize)> = u16_ranges.iter().map(|r| (r[0], r[1])).collect();
-            return merge_ranges(mapper.u16_ranges_to_byte(&pairs));
-        }
-        let regexes = match opts.exclude_mode.as_deref() {
-            Some("core") => &self.spec.core_exclusion_regexes[..],
-            Some("web") => &self.spec.web_exclusion_regexes[..],
-            _ => return Vec::new(),
-        };
         let mut raw = Vec::new();
+        let mode = opts.exclude_mode.as_deref().unwrap_or("core");
+        let regexes: &[regex::Regex] = match mode {
+            "none" => &[],
+            "web" => &self.spec.web_exclusion_regexes[..],
+            _ => &self.spec.core_exclusion_regexes[..],
+        };
         for re in regexes {
             for m in re.find_iter(text) {
                 if m.start() < m.end() {
@@ -2576,11 +2685,15 @@ impl McPheeEngine {
                 }
             }
         }
+        if let Some(ref u16_ranges) = opts.exclude_ranges {
+            let pairs: Vec<(usize, usize)> = u16_ranges.iter().map(|r| (r[0], r[1])).collect();
+            raw.extend(mapper.u16_ranges_to_byte(&pairs));
+        }
         merge_ranges(raw)
     }
 
     fn analyze_core_bytes(
-        &mut self,
+        &self,
         text: &str,
         mapper: &SpanMapper,
         opts: &AnalyzeOpts,
@@ -2598,13 +2711,6 @@ impl McPheeEngine {
     > {
         let checkers = self.resolve_checkers(opts)?;
         let rules = Self::rules_from_checkers(&checkers);
-
-        self.last_spell_dict_ids = checkers
-            .iter()
-            .filter(|c| c.kind == "spell" && c.enabled)
-            .filter_map(|c| c.dict_id.clone())
-            .collect();
-
         let dicts = self.spell_dicts_of(&checkers);
 
         let mut echo_window_words = self.echo_window_words;
@@ -2710,10 +2816,8 @@ impl McPheeEngine {
                 let mut expected: Option<String> = None;
                 if rules.culture
                     && word_val == lower
-                    && !self.custom_words.contains(&lower)
-                    && !self.extra_words.contains(&lower)
-                    && !self.personal_typos.contains_key(&lower)
-                    && !self.autofix_map.contains_key(&lower)
+                    && !self.is_custom_or_extra(&lower)
+                    && self.lookup_autofix(&lower).is_none()
                 {
                     if self.culture_words.contains(&lower) {
                         expected = Some(title_case(&lower));
@@ -2857,10 +2961,11 @@ impl McPheeEngine {
         #[allow(unused_mut)]
         let mut grammar_failure: Option<String> = None;
 
+        if rules.misspelled && opts.enable_contextual_rules.unwrap_or(true) {
+            self.attach_contextual_rules(text, &words, &mut issues, typing_span);
+        }
+
         if rules.misspelled && include_fixes {
-            if opts.enable_contextual_rules.unwrap_or(true) {
-                self.attach_contextual_rules(text, &words, &mut issues, typing_span);
-            }
             self.attach_region_fixes(text, &words, &mut issues, &dicts, typing_span);
             self.attach_viterbi_fixes(text, &words, &mut issues, &dicts, typing_span);
 
@@ -2892,8 +2997,7 @@ impl McPheeEngine {
                                 continue;
                             }
                             if !span_val.chars().any(char::is_whitespace)
-                                && (self.custom_words.contains(&key)
-                                    || self.extra_words.contains(&key))
+                                && self.is_custom_or_extra(&key)
                             {
                                 continue;
                             }
@@ -3135,9 +3239,248 @@ impl McPheeEngine {
         Ok((issues, words, caps_obs, checkers, rules, grammar_failure))
     }
 
+    // ---------- Canonical user-form styling & unified correction planner ----------
+
+    fn apply_user_form_str(
+        &self,
+        text: &str,
+        fix_start_byte: usize,
+        to: &str,
+        source: &str,
+        dicts: &[&HunspellDict],
+    ) -> String {
+        if source == "personal_typo" || source == "PERSONAL_TYPO" {
+            return to.to_string();
+        }
+        if self.custom_display.is_empty()
+            && self.personal_form_index.custom_word_display.is_empty()
+            && self.contact_display.is_empty()
+        {
+            return to.to_string();
+        }
+        let mut words_out = Vec::new();
+        for w in to.split(' ') {
+            let key = spelling_key(w);
+            let form = self
+                .custom_display
+                .get(&key)
+                .or_else(|| self.personal_form_index.custom_word_display.get(&key))
+                .map(String::as_str)
+                .or_else(|| {
+                    if self.dict_has_inner(&key, dicts) {
+                        None
+                    } else {
+                        self.contact_display
+                            .get(&key)
+                            .or_else(|| {
+                                let letters: String =
+                                    key.chars().filter(|c| c.is_ascii_alphabetic()).collect();
+                                self.contact_by_letters.get(&letters)
+                            })
+                            .map(String::as_str)
+                    }
+                });
+            match form {
+                Some(f) => {
+                    if w.contains('\u{2019}') && f.contains('\'') {
+                        words_out.push(f.replace('\'', "\u{2019}"));
+                    } else {
+                        words_out.push(f.to_string());
+                    }
+                }
+                None => words_out.push(w.to_string()),
+            }
+        }
+        let phrase = words_out.join(" ");
+        let orig_starts_upper = text
+            .get(fix_start_byte..)
+            .and_then(|s| s.chars().next())
+            .map_or(false, char::is_uppercase);
+        let fix_starts_upper = to.chars().next().map_or(false, char::is_uppercase);
+        if orig_starts_upper && fix_starts_upper {
+            with_first_capital(&phrase)
+        } else {
+            phrase
+        }
+    }
+
+    fn plan_local_fix_bytes(
+        &self,
+        text: &str,
+        opts: &AnalyzeOpts,
+    ) -> Result<(String, Vec<PlannedEdit>, Vec<WordChangeDto>, usize, Option<String>), String> {
+        let mut no_caret = opts.clone();
+        no_caret.caret = None;
+        no_caret.include_fixes = Some(true);
+        let mapper = SpanMapper::new(text);
+        let (raw, _, caps_obs, checkers, rules, grammar_failure) =
+            self.analyze_core_bytes(text, &mapper, &no_caret, false)?;
+        let dicts = self.spell_dicts_of(&checkers);
+        let excluded_bytes = self.compute_excluded_bytes(text, &mapper, &no_caret);
+        let starts: HashSet<usize> = if rules.sentence_capitalization {
+            let obs = caps_obs.unwrap_or_else(|| {
+                observe_caps_bytes(
+                    &self.spec,
+                    &self.culture_words,
+                    text,
+                    &excluded_bytes,
+                    |low| self.classify_inner(low, &dicts),
+                )
+            });
+            strict_sentence_starts_bytes(&self.spec, text, &obs, &excluded_bytes)
+        } else {
+            HashSet::new()
+        };
+
+        struct ByteEdit {
+            start: usize,
+            end: usize,
+            to: String,
+            spacing: bool,
+            viterbi: bool,
+            source: &'static str,
+        }
+        let mut edits: Vec<ByteEdit> = Vec::new();
+        for issue in &raw {
+            let mut edit: Option<ByteEdit> = None;
+            if issue.kind == "word" && issue.classification == "misspelled" {
+                if let Some(ref rf) = issue.region_fix {
+                    if rf.automatic {
+                        edit = Some(ByteEdit {
+                            start: rf.start,
+                            end: rf.end,
+                            to: rf.to.clone(),
+                            spacing: false,
+                            viterbi: rf.viterbi,
+                            source: rf.source,
+                        });
+                    }
+                } else if let Some(ref cf) = issue.context_fix {
+                    if cf.automatic {
+                        edit = Some(ByteEdit {
+                            start: cf.start,
+                            end: cf.end,
+                            to: cf.to.clone(),
+                            spacing: false,
+                            viterbi: cf.viterbi,
+                            source: cf.source,
+                        });
+                    }
+                } else if let Some((corr, src)) = self.pick_correction_inner(&issue.value, &dicts) {
+                    edit = Some(ByteEdit {
+                        start: issue.start,
+                        end: issue.end,
+                        to: corr,
+                        spacing: false,
+                        viterbi: false,
+                        source: src,
+                    });
+                }
+            } else if issue.kind == "grammar" {
+                if let Some(ref cf) = issue.context_fix {
+                    if cf.automatic {
+                        edit = Some(ByteEdit {
+                            start: cf.start,
+                            end: cf.end,
+                            to: cf.to.clone(),
+                            spacing: false,
+                            viterbi: false,
+                            source: cf.source,
+                        });
+                    }
+                }
+            } else if issue.kind == "capitalization" {
+                edit = Some(ByteEdit {
+                    start: issue.start,
+                    end: issue.end,
+                    to: with_first_capital(&issue.value),
+                    spacing: false,
+                    viterbi: false,
+                    source: "capitalization",
+                });
+            } else if issue.kind == "doublespace" {
+                if let Some(ref ct) = issue.collapse_to {
+                    edit = Some(ByteEdit {
+                        start: issue.start,
+                        end: issue.end,
+                        to: ct.clone(),
+                        spacing: true,
+                        viterbi: false,
+                        source: "double_space",
+                    });
+                }
+            } else if issue.kind == KIND_STYLE_PREFERENCE
+                && issue.automatic == Some(true)
+                && issue.expected.is_some()
+            {
+                edit = Some(ByteEdit {
+                    start: issue.start,
+                    end: issue.end,
+                    to: issue.expected.clone().unwrap(),
+                    spacing: false,
+                    viterbi: false,
+                    source: "style_preference",
+                });
+            }
+
+            if let Some(mut ed) = edit {
+                if !ed.spacing && issue.kind == "word" {
+                    ed.to = self.apply_user_form_str(text, ed.start, &ed.to, ed.source, &dicts);
+                }
+                if !ed.spacing && starts.contains(&ed.start) {
+                    ed.to = with_first_capital(&ed.to);
+                }
+                edits.push(ed);
+            }
+        }
+
+        edits.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
+        let mut accepted: Vec<PlannedEdit> = Vec::new();
+        let mut word_changes: Vec<WordChangeDto> = Vec::new();
+        let mut space_runs = 0usize;
+        let mut out_text = String::with_capacity(text.len());
+        let mut end = 0usize;
+
+        for ed in edits {
+            if ed.start < end || ed.end <= ed.start || ed.end > text.len() {
+                continue;
+            }
+            let slice = &text[ed.start..ed.end];
+            if ed.to == slice {
+                continue;
+            }
+            out_text.push_str(&text[end..ed.start]);
+            out_text.push_str(&ed.to);
+            let s16 = mapper.byte_to_u16(ed.start);
+            let e16 = mapper.byte_to_u16(ed.end);
+            if ed.spacing {
+                space_runs += 1;
+            } else {
+                word_changes.push(WordChangeDto {
+                    from: slice.to_string(),
+                    to: ed.to.clone(),
+                    offset: s16,
+                });
+            }
+            accepted.push(PlannedEdit {
+                start: s16,
+                end: e16,
+                to: ed.to,
+                spacing: ed.spacing,
+                viterbi: ed.viterbi,
+                source: Some(ed.source.to_string()),
+                from: Some(slice.to_string()),
+            });
+            end = ed.end;
+        }
+        out_text.push_str(&text[end..]);
+
+        Ok((out_text, accepted, word_changes, space_runs, grammar_failure))
+    }
+
     // ---------- Public Web-facing analysis & localFix ----------
 
-    pub fn analyze_web(&mut self, text: &str, opts: &AnalyzeOpts) -> Result<Vec<WebIssueDto>, String> {
+    pub fn analyze_web(&self, text: &str, opts: &AnalyzeOpts) -> Result<Vec<WebIssueDto>, String> {
         let mapper = SpanMapper::new(text);
         let (raw, _, _, _, _, _) = self.analyze_core_bytes(text, &mapper, opts, false)?;
         Ok(raw
@@ -3182,7 +3525,7 @@ impl McPheeEngine {
     }
 
     pub fn nearest_misspelling_behind(
-        &mut self,
+        &self,
         text: &str,
         caret_u16: usize,
         opts: &AnalyzeOpts,
@@ -3205,179 +3548,21 @@ impl McPheeEngine {
         Ok(best)
     }
 
-    pub fn local_fix_web(&mut self, text: &str, opts: &AnalyzeOpts) -> Result<LocalFixResult, String> {
-        let mut no_caret = opts.clone();
-        no_caret.caret = None;
-        let mapper = SpanMapper::new(text);
-        let (raw, _, caps_obs, checkers, rules, _) =
-            self.analyze_core_bytes(text, &mapper, &no_caret, false)?;
-        let dicts = self.spell_dicts_of(&checkers);
-        let excluded_bytes = self.compute_excluded_bytes(text, &mapper, &no_caret);
-        let starts: HashSet<usize> = if rules.sentence_capitalization {
-            let obs = caps_obs.unwrap_or_else(|| {
-                observe_caps_bytes(
-                    &self.spec,
-                    &self.culture_words,
-                    text,
-                    &excluded_bytes,
-                    |low| self.classify_inner(low, &dicts),
-                )
-            });
-            strict_sentence_starts_bytes(&self.spec, text, &obs, &excluded_bytes)
-        } else {
-            HashSet::new()
-        };
-
-        struct ByteEdit {
-            start: usize,
-            end: usize,
-            to: String,
-            spacing: bool,
-            viterbi: bool,
-            source: Option<String>,
-        }
-        let mut edits: Vec<ByteEdit> = Vec::new();
-        for issue in &raw {
-            let mut edit: Option<ByteEdit> = None;
-            if issue.kind == "word" && issue.classification == "misspelled" {
-                if let Some(ref rf) = issue.region_fix {
-                    if rf.automatic {
-                        edit = Some(ByteEdit {
-                            start: rf.start,
-                            end: rf.end,
-                            to: rf.to.clone(),
-                            spacing: false,
-                            viterbi: rf.viterbi,
-                            source: Some(rf.source.to_string()),
-                        });
-                    }
-                } else if let Some(ref cf) = issue.context_fix {
-                    if cf.automatic {
-                        edit = Some(ByteEdit {
-                            start: cf.start,
-                            end: cf.end,
-                            to: cf.to.clone(),
-                            spacing: false,
-                            viterbi: cf.viterbi,
-                            source: Some(cf.source.to_string()),
-                        });
-                    }
-                } else if let Some((corr, src)) = self.pick_correction_inner(&issue.value, &dicts) {
-                    edit = Some(ByteEdit {
-                        start: issue.start,
-                        end: issue.end,
-                        to: corr,
-                        spacing: false,
-                        viterbi: false,
-                        source: Some(src.to_string()),
-                    });
-                }
-            } else if issue.kind == "grammar" {
-                if let Some(ref cf) = issue.context_fix {
-                    if cf.automatic {
-                        edit = Some(ByteEdit {
-                            start: cf.start,
-                            end: cf.end,
-                            to: cf.to.clone(),
-                            spacing: false,
-                            viterbi: false,
-                            source: Some(cf.source.to_string()),
-                        });
-                    }
-                }
-            } else if issue.kind == "capitalization" {
-                edit = Some(ByteEdit {
-                    start: issue.start,
-                    end: issue.end,
-                    to: with_first_capital(&issue.value),
-                    spacing: false,
-                    viterbi: false,
-                    source: Some("capitalization".to_string()),
-                });
-            } else if issue.kind == "doublespace" {
-                if let Some(ref ct) = issue.collapse_to {
-                    edit = Some(ByteEdit {
-                        start: issue.start,
-                        end: issue.end,
-                        to: ct.clone(),
-                        spacing: true,
-                        viterbi: false,
-                        source: Some("double_space".to_string()),
-                    });
-                }
-            } else if issue.kind == KIND_STYLE_PREFERENCE
-                && issue.automatic == Some(true)
-                && issue.expected.is_some()
-            {
-                edit = Some(ByteEdit {
-                    start: issue.start,
-                    end: issue.end,
-                    to: issue.expected.clone().unwrap(),
-                    spacing: false,
-                    viterbi: false,
-                    source: Some("style_preference".to_string()),
-                });
-            }
-
-            if let Some(mut ed) = edit {
-                if !ed.spacing && starts.contains(&ed.start) {
-                    ed.to = with_first_capital(&ed.to);
-                }
-                edits.push(ed);
-            }
-        }
-
-        edits.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| b.end.cmp(&a.end)));
-        let mut accepted: Vec<PlannedEdit> = Vec::new();
-        let mut word_changes: Vec<WordChangeDto> = Vec::new();
-        let mut space_runs = 0usize;
-        let mut out_text = String::with_capacity(text.len());
-        let mut end = 0usize;
-
-        for ed in edits {
-            if ed.start < end || ed.end <= ed.start || ed.end > text.len() {
-                continue;
-            }
-            let slice = &text[ed.start..ed.end];
-            if ed.to == slice {
-                continue;
-            }
-            out_text.push_str(&text[end..ed.start]);
-            out_text.push_str(&ed.to);
-            let s16 = mapper.byte_to_u16(ed.start);
-            let e16 = mapper.byte_to_u16(ed.end);
-            if ed.spacing {
-                space_runs += 1;
-            } else {
-                word_changes.push(WordChangeDto {
-                    from: slice.to_string(),
-                    to: ed.to.clone(),
-                    offset: s16,
-                });
-            }
-            accepted.push(PlannedEdit {
-                start: s16,
-                end: e16,
-                to: ed.to,
-                spacing: ed.spacing,
-                viterbi: ed.viterbi,
-                source: ed.source,
-                from: Some(slice.to_string()),
-            });
-            end = ed.end;
-        }
-        out_text.push_str(&text[end..]);
-
+    pub fn local_fix_web(&self, text: &str, opts: &AnalyzeOpts) -> Result<LocalFixResult, String> {
+        let (out_text, edits, word_changes, space_runs, grammar_failure) =
+            self.plan_local_fix_bytes(text, opts)?;
         Ok(LocalFixResult {
             text: out_text,
             word_changes,
             space_runs,
-            edits: accepted,
+            edits,
+            grammar_failure,
         })
     }
 
     // ---------- Android grouped analysis & IME helpers ----------
 
+    #[cfg(feature = "android-api")]
     fn source_enum_name(src: &str) -> &'static str {
         match src {
             "common_typo" => "COMMON_TYPO",
@@ -3398,6 +3583,7 @@ impl McPheeEngine {
         }
     }
 
+    #[cfg(feature = "android-api")]
     fn section_order_android(kind: &str, classification: &str) -> i32 {
         match (kind, classification) {
             ("word", "misspelled") => 0,
@@ -3415,6 +3601,7 @@ impl McPheeEngine {
         }
     }
 
+    #[cfg(feature = "android-api")]
     fn apply_user_form(
         &self,
         text: &str,
@@ -3422,58 +3609,11 @@ impl McPheeEngine {
         fix: AndroidFix,
         dicts: &[&HunspellDict],
     ) -> AndroidFix {
-        if fix.source == "PERSONAL_TYPO" {
-            return fix;
-        }
-        if self.custom_display.is_empty() && self.contact_display.is_empty() {
-            return fix;
-        }
-        let mut words_out = Vec::new();
-        for w in fix.to.split(' ') {
-            let key = spelling_key(w);
-            let form = self
-                .custom_display
-                .get(&key)
-                .map(String::as_str)
-                .or_else(|| {
-                    if self.dict_has_inner(&key, dicts) {
-                        None
-                    } else {
-                        self.contact_display
-                            .get(&key)
-                            .or_else(|| {
-                                let letters: String =
-                                    key.chars().filter(|c| c.is_ascii_alphabetic()).collect();
-                                self.contact_by_letters.get(&letters)
-                            })
-                            .map(String::as_str)
-                    }
-                });
-            match form {
-                Some(f) => {
-                    if w.contains('\u{2019}') && f.contains('\'') {
-                        words_out.push(f.replace('\'', "\u{2019}"));
-                    } else {
-                        words_out.push(f.to_string());
-                    }
-                }
-                None => words_out.push(w.to_string()),
-            }
-        }
-        let phrase = words_out.join(" ");
-        let orig_starts_upper = text[fix_start_byte..]
-            .chars()
-            .next()
-            .map_or(false, char::is_uppercase);
-        let fix_starts_upper = fix.to.chars().next().map_or(false, char::is_uppercase);
-        let final_to = if orig_starts_upper && fix_starts_upper {
-            with_first_capital(&phrase)
-        } else {
-            phrase
-        };
+        let final_to = self.apply_user_form_str(text, fix_start_byte, &fix.to, &fix.source, dicts);
         AndroidFix { to: final_to, ..fix }
     }
 
+    #[cfg(feature = "android-api")]
     fn build_android_word_suggestions(
         &self,
         text: &str,
@@ -3730,8 +3870,9 @@ impl McPheeEngine {
         (best_final, suggs_final)
     }
 
+    #[cfg(feature = "android-api")]
     pub fn analyze_android(
-        &mut self,
+        &self,
         text: &str,
         profile: &str,
         caret: Option<usize>,
@@ -4224,6 +4365,7 @@ impl McPheeEngine {
         })
     }
 
+    #[cfg(feature = "android-api")]
     pub fn backward_fix_from_android_issues(
         text: &str,
         issues: &[AndroidIssue],
@@ -4301,8 +4443,9 @@ impl McPheeEngine {
         }
     }
 
+    #[cfg(feature = "android-api")]
     pub fn analyze_for_ime(
-        &mut self,
+        &self,
         text: &str,
         profile: &str,
         caret: Option<usize>,
@@ -4318,149 +4461,41 @@ impl McPheeEngine {
         })
     }
 
+    /// Projects the canonical byte-coordinate correction plan into `AndroidLocalFixPlan`,
+    /// preserving `grammar_failure` so callers know when Harper grammar checking was incomplete.
+    #[cfg(feature = "android-api")]
     pub fn plan_local_fix_android(
-        &mut self,
+        &self,
         text: &str,
         profile: &str,
     ) -> Result<AndroidLocalFixPlan, String> {
-        let analysis = self.analyze_android(text, profile, None, true, false)?;
         let opts = AnalyzeOpts {
             profile: Some(profile.to_string()),
             exclude_mode: Some("core".to_string()),
+            enable_harper: Some(true),
+            enable_contextual_rules: Some(true),
             ..AnalyzeOpts::default()
         };
-        let checkers = self.resolve_checkers(&opts)?;
-        let rules = Self::rules_from_checkers(&checkers);
-        let dicts = self.spell_dicts_of(&checkers);
-        let mapper = SpanMapper::new(text);
-        let excluded_bytes = self.compute_excluded_bytes(text, &mapper, &opts);
-        let starts_u16: HashSet<usize> = if rules.sentence_capitalization {
-            let obs = observe_caps_bytes(
-                &self.spec,
-                &self.culture_words,
-                text,
-                &excluded_bytes,
-                |low| self.classify_inner(low, &dicts),
-            );
-            strict_sentence_starts_bytes(&self.spec, text, &obs, &excluded_bytes)
-                .into_iter()
-                .map(|b| mapper.byte_to_u16(b))
-                .collect()
-        } else {
-            HashSet::new()
-        };
-
-        struct EditOp {
-            start: usize,
-            end: usize,
-            to: String,
-            viterbi: bool,
-            spacing: bool,
-            source: String,
-        }
-        let mut raw_edits: Vec<EditOp> = Vec::new();
-        for issue in &analysis.issues {
-            let mut op: Option<EditOp> = None;
-            if (issue.kind == "word" && issue.classification == "misspelled")
-                || issue.kind == "grammar"
-                || issue.kind == KIND_STYLE_PREFERENCE
-            {
-                if let Some(ref bf) = issue.best_fix {
-                    if bf.automatic {
-                        op = Some(EditOp {
-                            start: bf.start,
-                            end: bf.end,
-                            to: bf.to.clone(),
-                            viterbi: bf.viterbi,
-                            spacing: false,
-                            source: bf.source.clone(),
-                        });
-                    }
-                }
-            } else if issue.kind == "capitalization" {
-                if let Some(ref bf) = issue.best_fix {
-                    op = Some(EditOp {
-                        start: bf.start,
-                        end: bf.end,
-                        to: bf.to.clone(),
-                        viterbi: false,
-                        spacing: false,
-                        source: bf.source.clone(),
-                    });
-                }
-            } else if issue.kind == "doublespace" {
-                if let Some(ref bf) = issue.best_fix {
-                    op = Some(EditOp {
-                        start: bf.start,
-                        end: bf.end,
-                        to: bf.to.clone(),
-                        viterbi: false,
-                        spacing: true,
-                        source: bf.source.clone(),
-                    });
-                }
-            }
-            if let Some(mut e) = op {
-                if !e.spacing && starts_u16.contains(&e.start) {
-                    e.to = with_first_capital(&e.to);
-                }
-                raw_edits.push(e);
-            }
-        }
-
-        raw_edits.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| (b.end - b.start).cmp(&(a.end - a.start))));
-        let mut accepted: Vec<EditOp> = Vec::with_capacity(raw_edits.len());
-        let mut last_end = 0usize;
-        let max_u16 = mapper.utf16_len();
-        for op in raw_edits {
-            if op.start < last_end || op.end > max_u16 {
-                continue;
-            }
-            let bs = mapper.u16_to_byte(op.start);
-            let be = mapper.u16_to_byte(op.end);
-            if bs <= be && be <= text.len() && &text[bs..be] == op.to {
-                continue;
-            }
-            last_end = op.end;
-            accepted.push(op);
-        }
-
-        let mut out_text = text.to_string();
-        let mut word_change_count = 0usize;
-        let mut space_runs = 0usize;
-        for op in accepted.iter().rev() {
-            let bs = mapper.u16_to_byte(op.start);
-            let be = mapper.u16_to_byte(op.end);
-            out_text.replace_range(bs..be, &op.to);
-            if op.spacing {
-                space_runs += 1;
-            } else {
-                word_change_count += 1;
-            }
-        }
-
-        let edits = accepted
+        let (out_text, planned, word_changes, space_runs, grammar_failure) =
+            self.plan_local_fix_bytes(text, &opts)?;
+        let edits = planned
             .into_iter()
-            .map(|op| {
-                let bs = mapper.u16_to_byte(op.start);
-                let be = mapper.u16_to_byte(op.end);
-                AndroidFix {
-                    start: op.start,
-                    end: op.end,
-                    to: op.to,
-                    automatic: true,
-                    viterbi: op.viterbi,
-                    source: op.source,
-                    from: Some(text[bs..be].to_string()),
-                }
+            .map(|ed| AndroidFix {
+                start: ed.start,
+                end: ed.end,
+                to: ed.to,
+                automatic: true,
+                viterbi: ed.viterbi,
+                source: Self::source_enum_name(ed.source.as_deref().unwrap_or("")).to_string(),
+                from: ed.from,
             })
             .collect();
-
         Ok(AndroidLocalFixPlan {
             text: out_text,
             edits,
-            word_change_count,
+            word_change_count: word_changes.len(),
             space_runs,
+            grammar_failure,
         })
     }
 
@@ -4620,7 +4655,7 @@ impl McPheeEngine {
     }
 
     pub fn origin_marks(
-        &mut self,
+        &self,
         text: &str,
         opts: &AnalyzeOpts,
         existing_issue_u16_spans: Option<&[[usize; 2]]>,

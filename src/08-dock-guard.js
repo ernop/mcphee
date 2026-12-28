@@ -132,7 +132,7 @@
   Checker.prototype.guardForm = function (form, options) {
     var self = this;
     options = options || {};
-    var fields = options.fields || Array.prototype.slice.call(form.querySelectorAll("textarea"));
+    var explicitFields = options.fields || null;
     var blockOn = options.blockOn || ["misspelled"];
     var analyzeOpts = {
       profile: options.profile,
@@ -140,10 +140,17 @@
       checkers: options.checkers,
     };
 
+    function currentFields() {
+      return explicitFields || Array.prototype.slice.call(form.querySelectorAll("textarea"));
+    }
+
     function blockedFields() {
       var blocked = [];
       var guardOpts = Object.assign({}, analyzeOpts, { includeFixes: false });
-      fields.forEach(function (field) {
+      currentFields().forEach(function (field) {
+        if (!field || (field.tagName === "INPUT" && (field.type || "").toLowerCase() === "password")) {
+          return;
+        }
         var issues = self.analyze(field.value, guardOpts).filter(function (issue) {
           return issueMatches(issue, blockOn);
         });
@@ -153,7 +160,15 @@
     }
 
     function onSubmit(event) {
-      var blocked = blockedFields();
+      var blocked;
+      try {
+        blocked = blockedFields();
+      } catch (err) {
+        // Fail closed when analysis throws during guarded submission.
+        event.preventDefault();
+        if (typeof options.onError === "function") options.onError(err);
+        return;
+      }
       if (!blocked.length) return;
       event.preventDefault();
       if (options.onBlock) {
@@ -166,22 +181,46 @@
     form.addEventListener("submit", onSubmit, true);
 
     var watchTimer = null;
-    var submitButtons = [];
+    var ownedButtons = new Map();
     var updateButtons = null;
+    function restoreOwnedButton(btn, state) {
+      if (state.setDisabled) btn.disabled = false;
+      if (state.prevTitle === null) btn.removeAttribute("title");
+      else btn.title = state.prevTitle;
+    }
     if (options.watch) {
-      submitButtons = Array.prototype.slice.call(
-        form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]'));
       updateButtons = function () {
+        var submitButtons = Array.prototype.slice.call(
+          form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]'));
         var count = 0;
-        blockedFields().forEach(function (b) { count += b.issues.length; });
+        var failed = false;
+        try {
+          blockedFields().forEach(function (b) { count += b.issues.length; });
+        } catch (err) {
+          failed = true;
+        }
+        var shouldBlock = failed || count > 0;
         submitButtons.forEach(function (btn) {
-          btn.disabled = count > 0;
-          btn.title = count > 0
-            ? count + " spelling issue" + (count === 1 ? "" : "s") + " \u2014 fix or add to dictionary"
-            : "";
+          var owned = ownedButtons.get(btn);
+          if (shouldBlock) {
+            if (!owned) {
+              owned = {
+                setDisabled: !btn.disabled,
+                prevTitle: btn.hasAttribute("title") ? btn.title : null,
+              };
+              ownedButtons.set(btn, owned);
+            }
+            if (owned.setDisabled) btn.disabled = true;
+            btn.title = failed
+              ? "Spelling checker unavailable — submission blocked"
+              : count + " spelling issue" + (count === 1 ? "" : "s") + " \u2014 fix or add to dictionary";
+          } else if (owned) {
+            restoreOwnedButton(btn, owned);
+            ownedButtons.delete(btn);
+          }
         });
       };
-      fields.forEach(function (f) { f.addEventListener("input", updateButtons); });
+      form.addEventListener("input", updateButtons, true);
       watchTimer = setInterval(updateButtons, 1000);
       updateButtons();
     }
@@ -191,10 +230,13 @@
       detach: function () {
         form.removeEventListener("submit", onSubmit, true);
         if (updateButtons) {
-          fields.forEach(function (f) { f.removeEventListener("input", updateButtons); });
+          form.removeEventListener("input", updateButtons, true);
         }
         if (watchTimer) clearInterval(watchTimer);
-        submitButtons.forEach(function (btn) { btn.disabled = false; btn.title = ""; });
+        ownedButtons.forEach(function (state, btn) {
+          restoreOwnedButton(btn, state);
+        });
+        ownedButtons.clear();
       },
     };
   };

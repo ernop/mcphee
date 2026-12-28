@@ -205,21 +205,30 @@ pub fn letter_bitmask(s: &str) -> u32 {
     mask
 }
 
-/// Decodes raw `.aff`/`.dic` bytes using the declarative `SET <encoding>` header inside `.aff`.
-pub fn decode_hunspell_bytes(aff_bytes: &[u8], dic_bytes: &[u8]) -> (String, String) {
-    let is_latin1 = detect_latin1_from_aff(aff_bytes);
-    if is_latin1 {
-        let aff: String = aff_bytes.iter().map(|&b| b as char).collect();
-        let dic: String = dic_bytes.iter().map(|&b| b as char).collect();
-        (aff, dic)
-    } else {
-        let aff = String::from_utf8_lossy(aff_bytes).into_owned();
-        let dic = String::from_utf8_lossy(dic_bytes).into_owned();
-        (aff, dic)
+/// Decodes raw `.aff`/`.dic` bytes strictly according to the declarative `SET <encoding>` header inside `.aff`.
+/// Rejects unsupported encodings and invalid UTF-8 instead of silently corrupting characters.
+pub fn decode_hunspell_bytes(aff_bytes: &[u8], dic_bytes: &[u8]) -> Result<(String, String), String> {
+    let encoding = detect_encoding_from_aff(aff_bytes);
+    match encoding.as_deref() {
+        Some("ISO8859-1") | Some("ISO-8859-1") | Some("LATIN1") => {
+            let aff: String = aff_bytes.iter().map(|&b| b as char).collect();
+            let dic: String = dic_bytes.iter().map(|&b| b as char).collect();
+            Ok((aff, dic))
+        }
+        None | Some("UTF-8") | Some("UTF8") => {
+            let aff = std::str::from_utf8(aff_bytes)
+                .map_err(|e| format!("Invalid UTF-8 in Hunspell .aff: {e}"))?
+                .to_string();
+            let dic = std::str::from_utf8(dic_bytes)
+                .map_err(|e| format!("Invalid UTF-8 in Hunspell .dic: {e}"))?
+                .to_string();
+            Ok((aff, dic))
+        }
+        Some(other) => Err(format!("Unsupported Hunspell SET encoding: '{other}'")),
     }
 }
 
-fn detect_latin1_from_aff(aff_bytes: &[u8]) -> bool {
+fn detect_encoding_from_aff(aff_bytes: &[u8]) -> Option<String> {
     let head_len = aff_bytes.len().min(4096);
     let head: String = aff_bytes[..head_len].iter().map(|&b| b as char).collect();
     for raw_line in head.lines() {
@@ -229,11 +238,10 @@ fn detect_latin1_from_aff(aff_bytes: &[u8]) -> bool {
         }
         let mut parts = line.split_whitespace();
         if let (Some("SET"), Some(enc)) = (parts.next(), parts.next()) {
-            let up = enc.to_ascii_uppercase();
-            return up == "ISO8859-1" || up == "ISO-8859-1" || up == "LATIN1";
+            return Some(enc.to_ascii_uppercase());
         }
     }
-    false
+    None
 }
 
 fn apply_iconv(text: &str, iconv_rules: &[(String, String)]) -> String {
@@ -273,12 +281,17 @@ fn is_valid_ordinal(word: &str) -> bool {
 }
 
 impl HunspellDict {
-    pub fn parse_bytes(id: impl Into<String>, aff_bytes: &[u8], dic_bytes: &[u8]) -> Self {
-        let (aff, dic) = decode_hunspell_bytes(aff_bytes, dic_bytes);
+    pub fn parse_bytes(
+        id: impl Into<String>,
+        aff_bytes: &[u8],
+        dic_bytes: &[u8],
+    ) -> Result<Self, String> {
+        let (aff, dic) = decode_hunspell_bytes(aff_bytes, dic_bytes)?;
         Self::parse(id, &aff, &dic)
     }
 
-    pub fn parse(id: impl Into<String>, aff_text: &str, dic_text: &str) -> Self {
+    pub fn parse(id: impl Into<String>, aff_text: &str, dic_text: &str) -> Result<Self, String> {
+        let id_str = id.into();
         let mut pfx_groups: HashMap<char, AffixGroup> = HashMap::with_capacity(16);
         let mut sfx_groups: HashMap<char, AffixGroup> = HashMap::with_capacity(32);
         let mut rep_rules: Vec<(String, String)> = Vec::with_capacity(96);
@@ -458,20 +471,28 @@ impl HunspellDict {
             }
         }
 
-        // Build length-bucketed indices for fast OSA<=2 suggestions and LexiconFilter sharing.
+        if exact_words.is_empty() {
+            return Err(format!("Hunspell dictionary '{id_str}' parsed 0 words"));
+        }
+
+        // Build deterministic length-bucketed indices for fast OSA<=2 suggestions and LexiconFilter sharing.
         let mut osa_buckets = vec![OsaBucket::default(); MAX_INDEX_LEN + 1];
         let mut lower_buckets = vec![Vec::<String>::new(); MAX_INDEX_LEN + 1];
         let mut seen_osa: HashSet<String> = HashSet::with_capacity(lower_words.len() + capitalized.len());
 
-        // 1. All suggestable lowercase ASCII words
-        for w in &lower_words {
+        // 1. All suggestable lowercase ASCII words (sorted per bucket for deterministic export and search)
+        let mut sorted_lower: Vec<&String> = lower_words
+            .iter()
+            .filter(|w| {
+                let len = w.len();
+                (2..=MAX_INDEX_LEN).contains(&len)
+                    && !no_suggest_lower.contains(*w)
+                    && w.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
+            })
+            .collect();
+        sorted_lower.sort_unstable();
+        for w in sorted_lower {
             let len = w.len();
-            if !(2..=MAX_INDEX_LEN).contains(&len) || no_suggest_lower.contains(w) {
-                continue;
-            }
-            if !w.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'') {
-                continue;
-            }
             lower_buckets[len].push(w.clone());
             if seen_osa.insert(w.clone()) {
                 let mask = letter_bitmask(w);
@@ -482,14 +503,18 @@ impl HunspellDict {
             }
         }
         // 2. Capitalized-only suggestable ASCII words (e.g. "Monday", "Jupiter") for OSA<=2 suggest parity
-        for (low, disp) in &capitalized {
+        let mut sorted_cap: Vec<(&String, &String)> = capitalized
+            .iter()
+            .filter(|(low, _)| {
+                let len = low.len();
+                (2..=MAX_INDEX_LEN).contains(&len)
+                    && !no_suggest_lower.contains(*low)
+                    && low.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'')
+            })
+            .collect();
+        sorted_cap.sort_unstable_by(|a, b| a.0.cmp(b.0));
+        for (low, disp) in sorted_cap {
             let len = low.len();
-            if !(2..=MAX_INDEX_LEN).contains(&len) || no_suggest_lower.contains(low) {
-                continue;
-            }
-            if !low.bytes().all(|b| b.is_ascii_lowercase() || b == b'\'') {
-                continue;
-            }
             if seen_osa.insert(low.clone()) {
                 let mask = letter_bitmask(low);
                 let bucket = &mut osa_buckets[len];
@@ -499,8 +524,8 @@ impl HunspellDict {
             }
         }
 
-        Self {
-            id: id.into(),
+        Ok(Self {
+            id: id_str,
             exact_words,
             lower_words,
             capitalized,
@@ -508,7 +533,7 @@ impl HunspellDict {
             rep_rules,
             osa_buckets,
             lower_buckets,
-        }
+        })
     }
 
     pub fn exact_count(&self) -> usize {
@@ -593,7 +618,37 @@ impl HunspellDict {
                 out.push((k.clone(), disp.clone()));
             }
         }
+        out.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         out
+    }
+
+    /// Batch classification for Android lexicon loading (replaces tens of thousands of per-word JNI calls).
+    /// Returns per-word flags bitmask (`1=suggestable, 2=has_cap, 4=no_suggest, 8=has_lower`)
+    /// and `(index, capitalized_display)` pairs for words with a capitalized dictionary form.
+    pub fn classify_batch<'a>(&self, words: &[&'a str]) -> (Vec<u8>, Vec<(usize, String)>) {
+        let mut flags = Vec::with_capacity(words.len());
+        let mut caps = Vec::new();
+        for (idx, &w) in words.iter().enumerate() {
+            let has_lower = self.lower_words.contains(w);
+            let no_suggest = self.no_suggest_lower.contains(w);
+            let cap_disp = self.capitalized.get(w);
+            let mut f = 0u8;
+            if has_lower && !no_suggest {
+                f |= 1;
+            }
+            if let Some(disp) = cap_disp {
+                f |= 2;
+                caps.push((idx, disp.clone()));
+            }
+            if no_suggest {
+                f |= 4;
+            }
+            if has_lower {
+                f |= 8;
+            }
+            flags.push(f);
+        }
+        (flags, caps)
     }
 
     pub fn suggestable_words(&self, min_len: usize, max_len: usize) -> Vec<String> {
@@ -647,7 +702,7 @@ impl HunspellDict {
         }
     }
 
-    /// REP phonetic substitution hits that are valid words in this dictionary.
+    /// REP phonetic substitution hits that are valid, suggestable words in this dictionary.
     pub fn collect_rep_matches(&self, lower: &str, out: &mut Vec<String>) {
         for (from, to) in &self.rep_rules {
             if let Some(idx) = lower.find(from.as_str()) {
@@ -655,7 +710,8 @@ impl HunspellDict {
                 replaced.push_str(&lower[..idx]);
                 replaced.push_str(to);
                 replaced.push_str(&lower[idx + from.len()..]);
-                if self.contains(&replaced) {
+                let rep_low = crate::text::spelling_key(&replaced);
+                if self.contains(&replaced) && !self.is_no_suggest_lower(&rep_low) {
                     out.push(replaced);
                 }
             }

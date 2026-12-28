@@ -121,8 +121,28 @@
     }
 
     function replaceAllOccurrences(word, replacement) {
-      self.applyWordReplacement(textarea, word, replacement, analyzeOpts);
+      var applied = self.applyWordReplacement(textarea, word, replacement, analyzeOpts);
       afterAction();
+      return applied;
+    }
+
+    function replaceGroupOccurrences(word, classification, regionTo, ctxKey, replacement) {
+      var analyzeNoCaret = Object.assign({}, analyzeOpts);
+      delete analyzeNoCaret.caret;
+      var edits = self.analyze(textarea.value, analyzeNoCaret).filter(function (issue) {
+        if (issue.kind !== "word" || issue.value !== word || issue.classification !== classification) {
+          return false;
+        }
+        var curReg = issue.regionFix ? issue.regionFix.to : "";
+        var curCtx = issue.contextFix ? issue.contextFix.to
+          : (issue.contextSuggestions && issue.contextSuggestions.length ? issue.contextSuggestions[0] : "");
+        return curReg === (regionTo || "") && curCtx === (ctxKey || "");
+      }).map(function (issue) {
+        return { start: issue.start, end: issue.end, to: replacement };
+      });
+      var applied = applyEdits(textarea, edits);
+      afterAction();
+      return applied;
     }
 
     function button(label, className, onClick) {
@@ -213,31 +233,34 @@
         return issue.kind === "word" && issue.value === word
           && issue.regionFix && issue.regionFix.to === replacement;
       }).map(function (issue) { return issue.regionFix; });
-      applyEdits(textarea, fixes);
+      var applied = applyEdits(textarea, fixes);
       afterAction();
+      return applied;
     }
 
-    function wordRow(value, classification, count, regionTo, contextSuggestions) {
+    function wordRow(value, classification, count, regionTo, contextSuggestions, ctxKey, spans) {
       var label = document.createElement("span");
       label.className = "mcphee-panel-word mcphee-panel-word-" + classification;
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var main = [label];
       var fixBtns = [];
       var offeredList = [];
+      var isScoped = !!(regionTo || ctxKey);
       if (classification === "misspelled" || classification === "unknown") {
         var seen = new Set();
         if (regionTo) {
           seen.add(spellingKey(regionTo));
           offeredList.push(regionTo);
           fixBtns.push(button(regionTo, "mcphee-panel-suggestion", function () {
-            self._emitTelemetry({
-              kind: "panel_fix_accepted",
-              before_word: value,
-              after_word: regionTo,
-              offered: offeredList.slice(),
-              chosen_rank: 0,
-            });
-            applyRegionFixes(value, regionTo);
+            if (applyRegionFixes(value, regionTo)) {
+              self._emitTelemetry({
+                kind: "panel_fix_accepted",
+                before_word: value,
+                after_word: regionTo,
+                offered: offeredList.slice(),
+                chosen_rank: 0,
+              });
+            }
           }));
         }
         var preferred = self.pickCorrection(value, analyzeOpts);
@@ -251,28 +274,33 @@
           var rank = offeredList.length;
           offeredList.push(s);
           fixBtns.push(button(s, "mcphee-panel-suggestion", function () {
-            self._emitTelemetry({
-              kind: "panel_fix_accepted",
-              before_word: value,
-              after_word: s,
-              offered: offeredList.slice(),
-              chosen_rank: rank,
-            });
-            replaceAllOccurrences(value, s);
+            var applied = isScoped
+              ? replaceGroupOccurrences(value, classification, regionTo, ctxKey, s)
+              : replaceAllOccurrences(value, s);
+            if (applied) {
+              self._emitTelemetry({
+                kind: "panel_fix_accepted",
+                before_word: value,
+                after_word: s,
+                offered: offeredList.slice(),
+                chosen_rank: rank,
+              });
+            }
           }));
         });
       }
       if (!fixBtns.length && value.length > 1 && value === value.toUpperCase()) {
         var normal = value.charAt(0) + value.slice(1).toLowerCase();
         fixBtns.push(button(normal, "mcphee-panel-suggestion", function () {
-          self._emitTelemetry({
-            kind: "panel_fix_accepted",
-            before_word: value,
-            after_word: normal,
-            offered: [normal],
-            chosen_rank: 0,
-          });
-          replaceAllOccurrences(value, normal);
+          if (replaceAllOccurrences(value, normal)) {
+            self._emitTelemetry({
+              kind: "panel_fix_accepted",
+              before_word: value,
+              after_word: normal,
+              offered: [normal],
+              chosen_rank: 0,
+            });
+          }
         }));
       }
       if (fixBtns.length) {
@@ -285,8 +313,10 @@
         self.addCustomWord(value);
         afterAction();
       });
+      var targetStart = spans && spans.length ? spans[0][0] : -1;
       var sel = selectButton(function (i) {
-        return i.kind === "word" && i.value === value;
+        if (i.kind !== "word" || i.value !== value) return false;
+        return !isScoped || targetStart < 0 || i.start === targetStart;
       });
       return panelRow(main, ignoreButton(value), dict, sel);
     }
@@ -296,14 +326,15 @@
       label.className = "mcphee-panel-word mcphee-panel-word-culture";
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var fix = button(expected, "mcphee-panel-suggestion", function () {
-        self._emitTelemetry({
-          kind: "panel_fix_accepted",
-          before_word: value,
-          after_word: expected,
-          offered: [expected],
-          chosen_rank: 0,
-        });
-        replaceAllOccurrences(value, expected);
+        if (replaceAllOccurrences(value, expected)) {
+          self._emitTelemetry({
+            kind: "panel_fix_accepted",
+            before_word: value,
+            after_word: expected,
+            offered: [expected],
+            chosen_rank: 0,
+          });
+        }
       });
       var fixes = document.createElement("span");
       fixes.className = "mcphee-panel-fixes";
@@ -689,9 +720,16 @@
       var head = document.createElement("div");
       head.className = "mcphee-origins-head";
       head.appendChild(textSpan("origins", "mcphee-origins-title"));
-      var summary = report.germanicPercent === null
-        ? "no words"
-        : report.germanicPercent + "% Germanic (" + report.knownWords + " words)";
+      var summary;
+      if (report.germanicPercent === null) {
+        summary = report.totalWords > 0
+          ? ("0/" + report.totalWords + " known")
+          : "no words";
+      } else if (report.unknownWords > 0) {
+        summary = report.germanicPercent + "% Germanic (" + report.knownWords + "/" + report.totalWords + " known)";
+      } else {
+        summary = report.germanicPercent + "% Germanic (" + report.knownWords + " words)";
+      }
       head.appendChild(textSpan(summary, "mcphee-origins-summary"));
 
       var overlayBtn = button(overlayOn ? "overlay on" : "show overlay", "mcphee-origins-toggle", function () {
@@ -744,7 +782,7 @@
       if ((showOriginDetails || overlayOn) && report.suggestions.length) {
         var list = document.createElement("div");
         list.className = "mcphee-origin-list";
-        report.suggestions.slice(0, 30).forEach(function (item) {
+        report.suggestions.forEach(function (item) {
           var row = document.createElement("div");
           row.className = "mcphee-origin-row";
           var wordEl = textSpan(
@@ -854,7 +892,10 @@
       var doubleSpaceSpans = [];
       issues.forEach(function (issue) {
         if (issue.kind === "word") {
-          var key = issue.value + "\u0000" + issue.classification;
+          var regKey = issue.regionFix ? issue.regionFix.to : "";
+          var ctxKey = issue.contextFix ? issue.contextFix.to
+            : (issue.contextSuggestions && issue.contextSuggestions.length ? issue.contextSuggestions[0] : "");
+          var key = issue.value + "\u0000" + issue.classification + "\u0000" + regKey + "\u0000" + ctxKey;
           var group = wordGroups.get(key);
           if (group) {
             group.count++;
@@ -863,6 +904,9 @@
             if (!group.contextSuggestions && issue.contextSuggestions) group.contextSuggestions = issue.contextSuggestions;
           } else {
             wordGroups.set(key, {
+              value: issue.value,
+              classification: issue.classification,
+              ctxKey: ctxKey,
               count: 1, start: issue.start, spans: [[issue.start, issue.end]],
               regionTo: issue.regionFix ? issue.regionFix.to : null,
               contextSuggestions: issue.contextSuggestions || null,
@@ -900,14 +944,13 @@
       }, self.sectionRank(analyzeOpts));
       var rows = [];
 
-      wordGroups.forEach(function (group, key) {
-        var parts = key.split("\u0000");
+      wordGroups.forEach(function (group) {
         rows.push({
-          rank: SECTION_RANK[parts[1]],
-          category: parts[1] === "misspelled" ? "spelling" : "names",
+          rank: SECTION_RANK[group.classification],
+          category: group.classification === "misspelled" ? "spelling" : "names",
           start: group.start,
           spans: group.spans,
-          el: wordRow(parts[0], parts[1], group.count, group.regionTo, group.contextSuggestions),
+          el: wordRow(group.value, group.classification, group.count, group.regionTo, group.contextSuggestions, group.ctxKey, group.spans),
         });
       });
 

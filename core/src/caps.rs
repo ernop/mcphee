@@ -200,7 +200,7 @@ where
     let Some(first) = chars.next() else {
         return "neutral";
     };
-    if chars.any(|c| c.is_ascii_uppercase()) {
+    if chars.any(|c| c.is_uppercase()) {
         return "neutral";
     }
     let first_str = first.to_string();
@@ -245,13 +245,7 @@ where
         if pos >= line_end {
             return;
         }
-        // Bound slice to 64 chars (matching JS slice(pos, pos + 64))
-        let slice_end = text[pos..line_end]
-            .char_indices()
-            .nth(64)
-            .map(|(off, _)| pos + off)
-            .unwrap_or(line_end);
-        let Some(m) = caps_word_re().find(&text[pos..slice_end]) else {
+        let Some(m) = caps_word_re().find(&text[pos..line_end]) else {
             return;
         };
         let end = pos + m.end();
@@ -418,17 +412,16 @@ pub fn caps_changes_u16(
 pub fn apply_caps_changes_u16(text: &str, changes: &[CapsChange]) -> Result<String, String> {
     let mapper = SpanMapper::new(text);
     let mut sorted = changes.to_vec();
-    sorted.sort_by(|a, b| b.start.cmp(&a.start));
-    let mut out = text.to_string();
+    sorted.sort_by(|a, b| b.start.cmp(&a.start).then_with(|| b.end.cmp(&a.end)));
+
+    // Validate every span and expected substring BEFORE mutating the output buffer.
+    let mut validated: Vec<(usize, usize, String)> = Vec::with_capacity(sorted.len());
     let mut floor = usize::MAX;
     for c in sorted {
-        let bs = mapper.u16_to_byte(c.start);
-        let be = mapper.u16_to_byte(c.end);
-        let actual = if bs <= be && be <= text.len() {
-            &text[bs..be]
-        } else {
-            ""
-        };
+        let (bs, be) = mapper
+            .checked_u16_range_to_byte(c.start, c.end)
+            .map_err(|e| format!("McPhee: invalid caps change range {}..{}: {e}", c.start, c.end))?;
+        let actual = &text[bs..be];
         if actual != c.from {
             return Err(format!(
                 "McPhee: caps change at {} expects {:?} but the text has {:?}",
@@ -438,8 +431,13 @@ pub fn apply_caps_changes_u16(text: &str, changes: &[CapsChange]) -> Result<Stri
         if c.end > floor {
             return Err(format!("McPhee: overlapping caps changes at {}", c.start));
         }
-        out.replace_range(bs..be, &c.to);
         floor = c.start;
+        validated.push((bs, be, c.to));
+    }
+
+    let mut out = text.to_string();
+    for (bs, be, to) in validated {
+        out.replace_range(bs..be, &to);
     }
     Ok(out)
 }

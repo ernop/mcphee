@@ -118,7 +118,7 @@
         if (!res || !res.ok) {
           throw new Error((res && res.error) || "Contextual AI synonym request failed.");
         }
-        return res.content;
+        return { content: res.content, model: res.model || "" };
       });
     };
   }
@@ -491,7 +491,7 @@
     }
     mounts.slice().forEach(function (m) {
       var still = targets.some(function (t) { return t.field === m.selector; });
-      if (!still || !m.el || !m.el.isConnected) m.detach();
+      if (!still || !m.el || !m.el.isConnected || !Editable.isEditableRoot(m.el)) m.detach();
     });
     var claimed = new Set();
     targets.forEach(function (rule) {
@@ -565,6 +565,12 @@
   function mutationMayAffectTargets(records) {
     for (var i = 0; i < records.length; i++) {
       var rec = records[i];
+      if (rec.type === "attributes") {
+        if (rec.target && rec.target.nodeType === 1 && !isOwnUiNode(rec.target)) {
+          return true;
+        }
+        continue;
+      }
       if (!rec.addedNodes.length && !rec.removedNodes.length) continue;
       if (isOwnUiNode(rec.target) || isInsideMountedField(rec.target)) continue;
       for (var j = 0; j < rec.addedNodes.length; j++) {
@@ -580,14 +586,29 @@
   function watchDom() {
     if (observer || !isActive() || !targets.length) return;
     observer = new MutationObserver(function (records) {
-      if (observerTimer || !targets.length || !isActive()) return;
+      if (!targets.length || !isActive()) return;
+      // Immediately detach if an active mounted field becomes ineligible (e.g. type="password").
+      for (var i = 0; i < records.length; i++) {
+        if (records[i].type === "attributes") {
+          var m = findMountedEl(records[i].target);
+          if (m && !Editable.isEditableRoot(m.el)) {
+            m.detach();
+          }
+        }
+      }
+      if (observerTimer) return;
       if (!mutationMayAffectTargets(records)) return;
       observerTimer = setTimeout(function () {
         observerTimer = null;
         if (targets.length && isActive()) syncMounts();
       }, 250);
     });
-    observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+    observer.observe(document.body || document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["type", "contenteditable"],
+    });
   }
 
   function unwatchDom() {
@@ -609,6 +630,7 @@
   // ---------- hard-blocking submit guard (per allowed form) ----------
 
   function rawFieldText(field) {
+    if (!field || !Editable.isEditableRoot(field)) return "";
     if (Editable.isTextareaLike(field)) return field.value || "";
     return Editable.serialize(field).text;
   }
@@ -673,7 +695,7 @@
   }
 
   // Hard block with no override or escape hatch. Fails closed while the
-  // dictionary is still parsing.
+  // dictionary is still parsing, if the guarded field cannot be resolved, or if analysis throws.
   function checkGuard(rule, event, fieldOverride) {
     if (!checker) {
       ensureChecker();
@@ -681,15 +703,25 @@
       showLoadingToast();
       return true;
     }
-    var field = fieldOverride || resolveGuardedField(rule.field, event.target);
-    if (!field) return false;
-    var text = rawFieldText(field);
-    if (!text.trim()) return false;
-    var issues = guardMisspellings(text);
-    if (!issues.length) return false;
-    blockEvent(event);
-    showGuardToast(issues);
-    return true;
+    try {
+      var field = fieldOverride || resolveGuardedField(rule.field, event.target);
+      if (!field) {
+        blockEvent(event);
+        showGuardMessageToast("personalized-spelling blocked this — guarded text box could not be verified.");
+        return true;
+      }
+      var text = rawFieldText(field);
+      if (!text.trim()) return false;
+      var issues = guardMisspellings(text);
+      if (!issues.length) return false;
+      blockEvent(event);
+      showGuardToast(issues);
+      return true;
+    } catch (err) {
+      blockEvent(event);
+      showGuardMessageToast("personalized-spelling blocked this — spelling check failed: " + (err && err.message ? err.message : String(err)));
+      return true;
+    }
   }
 
   var toastEl = null;
@@ -748,12 +780,16 @@
   }
 
   function showLoadingToast() {
+    showGuardMessageToast("personalized-spelling dictionary is still loading — try again in a second.");
+  }
+
+  function showGuardMessageToast(msg) {
     removeToast();
     toastEl = document.createElement("div");
     toastEl.className = "mcphee-guard-toast mcphee-guard-toast-loading";
-    toastEl.textContent = "personalized-spelling dictionary is still loading — try again in a second.";
+    toastEl.textContent = msg;
     document.documentElement.appendChild(toastEl);
-    toastTimer = setTimeout(removeToast, 3000);
+    toastTimer = setTimeout(removeToast, 4000);
   }
 
   // ---------- teaching (allow form, or teach submit guard for an allowed form) ----------
@@ -1029,6 +1065,27 @@
     }
   }
 
+  function onSubmit(event) {
+    if (teach.active) return;
+    if (!isActive() || !targets.length) return;
+    var form = event.target;
+    if (!form || !form.querySelector) return;
+    for (var i = 0; i < targets.length; i++) {
+      var rule = targets[i];
+      if (!rule.guardButton) continue;
+      var inForm = null;
+      try {
+        var matchedField = form.querySelector(rule.field);
+        if (matchedField && Editable.isEditableRoot(matchedField)) inForm = matchedField;
+      } catch (err) { /* invalid saved selector handled by checkGuard fail-closed */ }
+      var hasGuardBtn = false;
+      try { hasGuardBtn = !!form.querySelector(rule.guardButton); } catch (err) { /* ignore */ }
+      if (inForm || hasGuardBtn) {
+        if (checkGuard(rule, event, inForm)) return;
+      }
+    }
+  }
+
   // ---------- messages and storage listeners ----------
 
   function targetStatuses() {
@@ -1162,14 +1219,13 @@
     consumeExternal("mcphee_repeat_exempt", checker && checker.loadRepeatExemptWords);
     consumeExternal("mcphee_snippets", checker && checker.loadSnippets);
     if (dictChanged) {
-      checker.suggestionCache.clear();
-      checker.edit1Cache.clear();
       mounts.forEach(function (m) { if (m.refresh) m.refresh(); });
     }
   });
 
   document.addEventListener("click", onClick, true);
   document.addEventListener("keydown", onKeydown, true);
+  document.addEventListener("submit", onSubmit, true);
 
   loadState().then(function () {
     syncDomWatcher();

@@ -14,14 +14,18 @@ fn repo_root() -> PathBuf {
 fn load_full_engine() -> McPheeEngine {
     let root = repo_root();
     let mut engine = McPheeEngine::new();
-    engine.load_primary_dict_bytes(
-        &fs::read(root.join("vendor/typo/en_US.aff")).unwrap(),
-        &fs::read(root.join("vendor/typo/en_US.dic")).unwrap(),
-    );
-    engine.load_dict_2026_bytes(
-        &fs::read(root.join("vendor/typo/en_US_2026.aff")).unwrap(),
-        &fs::read(root.join("vendor/typo/en_US_2026.dic")).unwrap(),
-    );
+    engine
+        .load_primary_dict_bytes(
+            &fs::read(root.join("vendor/typo/en_US.aff")).unwrap(),
+            &fs::read(root.join("vendor/typo/en_US.dic")).unwrap(),
+        )
+        .unwrap();
+    engine
+        .load_dict_2026_bytes(
+            &fs::read(root.join("vendor/typo/en_US_2026.aff")).unwrap(),
+            &fs::read(root.join("vendor/typo/en_US_2026.dic")).unwrap(),
+        )
+        .unwrap();
     engine.load_freq_text(&fs::read_to_string(root.join("vendor/wordfreq/en-30k.txt")).unwrap());
     engine.load_bigrams_text(
         &fs::read_to_string(root.join("vendor/wordfreq/en-bigrams.txt")).unwrap(),
@@ -43,7 +47,7 @@ fn parity_fixtures_pass_in_rust_core() {
     let root = repo_root();
     let raw = fs::read_to_string(root.join("spec/parity-fixtures.json")).unwrap();
     let fixtures: Value = serde_json::from_str(&raw).unwrap();
-    let mut engine = load_full_engine();
+    let engine = load_full_engine();
 
     // 1. localFixCases
     for tc in fixtures["localFixCases"].as_array().unwrap() {
@@ -58,8 +62,11 @@ fn parity_fixtures_pass_in_rust_core() {
         let res = engine.local_fix_web(text, &opts).unwrap();
         assert_eq!(res.text, expected, "localFix [{id}]");
 
-        let android_plan = engine.plan_local_fix_android(text, profile).unwrap();
-        assert_eq!(android_plan.text, expected, "android localFix [{id}]");
+        #[cfg(feature = "android-api")]
+        {
+            let android_plan = engine.plan_local_fix_android(text, profile).unwrap();
+            assert_eq!(android_plan.text, expected, "android localFix [{id}]");
+        }
     }
 
     // 2. dictionaryAndClassificationCases
@@ -177,6 +184,7 @@ fn parity_fixtures_pass_in_rust_core() {
     }
 
     // 6. personalTypoCases
+    let mut engine = engine;
     for tc in fixtures["personalTypoCases"].as_array().unwrap() {
         let id = tc["id"].as_str().unwrap();
         let text = tc["text"].as_str().unwrap();
@@ -369,9 +377,10 @@ fn style_conformance_tests_pass_in_rust_core() {
     }
 }
 
+#[cfg(feature = "android-api")]
 #[test]
 fn recent_android_improvements_work_in_unified_core() {
-    let mut engine = load_full_engine();
+    let engine = load_full_engine();
 
     // 1. iPhone stays iPhone at sentence start in strict mode
     let iphone_plan = engine.plan_local_fix_android("iPhone rang.", "strict").unwrap();
@@ -456,7 +465,7 @@ fn recent_android_improvements_work_in_unified_core() {
 #[cfg(feature = "harper")]
 #[test]
 fn harper_grammar_integration_works_in_unified_core() {
-    let mut engine = load_full_engine();
+    let engine = load_full_engine();
     let res = engine
         .analyze_android("This is a apple and its less dense.", "standard", None, true, false)
         .unwrap();
@@ -474,4 +483,291 @@ fn harper_grammar_integration_works_in_unified_core() {
         grammar_fixes.iter().any(|t| t == "it's"),
         "expected 'it's' predicate fix, got {grammar_fixes:?}"
     );
+}
+
+#[test]
+fn unicode_stemmer_and_checked_caps_spans_never_panic() {
+    let engine = load_full_engine();
+
+    // Repeated trailing UTF-8 bytes ('丸' = E4 B8 B8, '\u{1000}' = E1 80 80) must never panic
+    let _ = engine.rank_of("丸ing");
+    let rep = engine.repetition_report("丸ing 丸ing", 3, 25, &AnalyzeOpts::default());
+    assert_eq!(rep.total_words, 2);
+    let _ = engine.analyze_web("ab1\u{1000}s 丸ing", &AnalyzeOpts::default()).unwrap();
+
+    #[cfg(feature = "android-api")]
+    {
+        let _ = engine
+            .analyze_for_ime("ab1\u{1000}s", "standard", None, 5, false)
+            .unwrap();
+    }
+
+    // Reversed, out-of-range, and mid-surrogate caps edits must return Err, never panic or corrupt
+    use mcphee_core::caps::CapsChange;
+    assert!(McPheeEngine::apply_caps_changes(
+        "hello",
+        &[CapsChange {
+            kind: "start".into(),
+            start: 4,
+            end: 2,
+            from: "".into(),
+            to: "X".into(),
+        }]
+    )
+    .is_err());
+    assert!(McPheeEngine::apply_caps_changes(
+        "hello",
+        &[CapsChange {
+            kind: "start".into(),
+            start: 10,
+            end: 10,
+            from: "".into(),
+            to: "X".into(),
+        }]
+    )
+    .is_err());
+    // "👋" is UTF-16 indices 0..2; index 1 is mid-surrogate
+    assert!(McPheeEngine::apply_caps_changes(
+        "👋 hi",
+        &[CapsChange {
+            kind: "start".into(),
+            start: 0,
+            end: 1,
+            from: "".into(),
+            to: "X".into(),
+        }]
+    )
+    .is_err());
+
+    // Long (>64-char) word at sentence start is not truncated
+    let long_word = format!("{}word", "a".repeat(76));
+    let obs = engine
+        .caps_observations(&long_word, &AnalyzeOpts::default())
+        .unwrap();
+    assert_eq!(obs.starts.len(), 1);
+    assert_eq!(obs.starts[0].value.len(), 80);
+}
+
+#[test]
+fn nosuggest_words_are_blocked_across_all_generators() {
+    let root = repo_root();
+    let engine = load_full_engine();
+    let dic = fs::read_to_string(root.join("vendor/typo/en_US_2026.dic")).unwrap();
+    let mut tested = 0usize;
+    for line in dic.lines().skip(1) {
+        let entry = line.split('\t').next().unwrap_or("").trim();
+        let Some((stem, flags)) = entry.split_once('/') else {
+            continue;
+        };
+        if !flags.contains('!') || stem.len() < 3 || !stem.bytes().all(|b| b.is_ascii_lowercase()) {
+            continue;
+        }
+        tested += 1;
+        let first = stem.as_bytes()[0];
+        let alt = if first == b'z' { b'x' } else { b'z' } as char;
+        let mutated = format!("{alt}{}", &stem[1..]);
+        let suggs = engine.suggest(&mutated, 10, None).unwrap();
+        assert!(
+            !suggs.iter().any(|s| s.eq_ignore_ascii_case(stem)),
+            "NOSUGGEST stem '{stem}' leaked into suggest('{mutated}'): {suggs:?}"
+        );
+        let picked = engine.pick_correction(&mutated, None).unwrap();
+        assert!(
+            picked.as_deref().map_or(true, |p| !p.eq_ignore_ascii_case(stem)),
+            "NOSUGGEST stem '{stem}' leaked into pick_correction('{mutated}'): {picked:?}"
+        );
+    }
+    assert!(tested >= 20, "expected >=20 NOSUGGEST stems in en_US_2026.dic, found {tested}");
+}
+
+#[test]
+fn contextual_id_respects_sentence_boundaries_and_suggestion_order_is_total() {
+    let engine = load_full_engine();
+
+    // Contextual `id` must never cross punctuation or newline boundaries
+    for unchanged in ["id. like", "id, like", "id: like", "id\nlike", "user id like"] {
+        let res = engine.local_fix_web(unchanged, &AnalyzeOpts::default()).unwrap();
+        assert_eq!(res.text, unchanged, "must not rewrite across boundary: {unchanged:?}");
+    }
+    let fixed = engine
+        .local_fix_web("id like to go", &AnalyzeOpts::default())
+        .unwrap();
+    assert_eq!(fixed.text, "I'd like to go");
+
+    // `tonet` exercises mixed single-word + split candidates; sorting must succeed deterministically
+    let s1 = engine.suggest("tonet", 10, None).unwrap();
+    let s2 = engine.suggest("tonet", 10, None).unwrap();
+    assert_eq!(s1, s2);
+    assert!(!s1.is_empty());
+}
+
+#[test]
+fn viterbi_space_edit_cost_does_not_give_phantom_shift_credit() {
+    let engine = load_full_engine();
+    // "cata dog" -> "cat a dog" inserts a space before 'a' while KEEPING the space before 'dog'.
+    // Its score must exceed LM("cat") + LM("a"|"cat") + LM("dog"|"a") + space_insert_bits (4.0) - eps.
+    let hyps = engine
+        .decode_phrase_window("cata dog", None, None, 0, None, None)
+        .unwrap();
+    let cat_a_dog = hyps
+        .iter()
+        .find(|h| h.text == "cat a dog")
+        .expect("expected 'cat a dog' hypothesis");
+    let pure_lm = engine.lm_cost(None, "cat")
+        + engine.lm_cost(Some("cat"), "a")
+        + engine.lm_cost(Some("a"), "dog");
+    let space_cost = cat_a_dog.score - pure_lm;
+    assert!(
+        (space_cost - engine.spec.viterbi.space_insert_bits).abs() < 1e-6,
+        "expected space_cost == {} (space_insert_bits), got {space_cost}",
+        engine.spec.viterbi.space_insert_bits
+    );
+
+    // True shifted space "thec at" -> "the cat" MUST still pay space_shift_bits (4.3)
+    let hyps_shift_r = engine
+        .decode_phrase_window("thec at", None, None, 0, None, None)
+        .unwrap();
+    let the_cat_r = hyps_shift_r
+        .iter()
+        .find(|h| h.text == "the cat")
+        .expect("expected 'the cat' from 'thec at'");
+    let lm_the_cat = engine.lm_cost(None, "the") + engine.lm_cost(Some("the"), "cat");
+    assert!(
+        ((the_cat_r.score - lm_the_cat) - engine.spec.viterbi.space_shift_bits).abs() < 1e-6,
+        "expected right-shift cost {}, got {}",
+        engine.spec.viterbi.space_shift_bits,
+        the_cat_r.score - lm_the_cat
+    );
+
+    // True left-shifted space "th ecat" -> "the cat" MUST still pay space_shift_bits (4.3)
+    let hyps_shift_l = engine
+        .decode_phrase_window("th ecat", None, None, 0, None, None)
+        .unwrap();
+    let the_cat_l = hyps_shift_l
+        .iter()
+        .find(|h| h.text == "the cat")
+        .expect("expected 'the cat' from 'th ecat'");
+    assert!(
+        ((the_cat_l.score - lm_the_cat) - engine.spec.viterbi.space_shift_bits).abs() < 1e-6,
+        "expected left-shift cost {}, got {}",
+        engine.spec.viterbi.space_shift_bits,
+        the_cat_l.score - lm_the_cat
+    );
+}
+
+#[test]
+fn personal_style_unicode_atomic_configure_and_bundle_consistency() {
+    let mut engine = load_full_engine();
+
+    // 1. Empty `{}` bundle must fail validation with UNSUPPORTED_SCHEMA
+    let empty_bundle: PersonalStyleBundle = serde_json::from_str("{}").unwrap();
+    let val = McPheeEngine::validate_style(&empty_bundle);
+    assert!(!val.valid);
+    assert!(val.errors.iter().any(|e| e.code == "UNSUPPORTED_SCHEMA"));
+
+    // 2. Atomic failed configure must not mutate prior engine fields
+    let prev_profile = engine.default_profile.clone();
+    let bad_req = serde_json::json!({
+        "cmd": "configure",
+        "args": {
+            "defaultProfile": "strict",
+            "customWords": ["shouldnotcommit"],
+            "personalStyle": { "schemaVersion": 99 }
+        }
+    })
+    .to_string();
+    let resp: Value = serde_json::from_str(&mcphee_core::dispatch_json(&mut engine, &bad_req)).unwrap();
+    assert_eq!(resp["ok"], Value::Bool(false));
+    assert_eq!(engine.default_profile, prev_profile);
+    assert!(!engine.custom_words.contains("shouldnotcommit"));
+
+    // 3. Unicode boundaries & case matching + bundle customWords/personalTypos honored in classify/localFix
+    let style_bundle: PersonalStyleBundle = serde_json::from_value(serde_json::json!({
+        "schemaVersion": 1,
+        "customWords": [
+            { "id": "cw1", "form": "Éclair" },
+            { "id": "cw2", "form": "xqzword" }
+        ],
+        "personalTypos": [
+            { "id": "pt1", "wrong": "fobar", "right": "foobar" }
+        ],
+        "preferredForms": [
+            { "id": "pf1", "from": "bar", "to": "tap", "profiles": ["standard"], "mode": "enforce" }
+        ]
+    }))
+    .unwrap();
+    engine.set_personal_style(style_bundle).unwrap();
+
+    // Protected Unicode form matches case-insensitively
+    let spans = engine.find_protected_spans("An Éclair and éclair.", &AnalyzeOpts::default());
+    assert_eq!(spans.len(), 2, "both Éclair and éclair must be protected: {spans:?}");
+
+    // Unicode word boundary: `bar` must NOT match inside `ébar` or `baré`
+    let boundary_fix = engine
+        .local_fix_web("ébar baré bar", &AnalyzeOpts::default())
+        .unwrap();
+    assert_eq!(boundary_fix.text, "ébar baré tap");
+
+    // Bundle custom word is classified "ok", bundle personal typo is fixed
+    assert_eq!(engine.classify("xqzword", None).unwrap(), "ok");
+    let pt_fix = engine
+        .local_fix_web("use fobar here", &AnalyzeOpts::default())
+        .unwrap();
+    assert_eq!(pt_fix.text, "use foobar here");
+}
+
+#[test]
+fn web_and_android_correction_policy_and_dict_isolation_match() {
+    let mut engine = load_full_engine();
+
+    // 1. No dictionary selection leakage across calls
+    let mut union_opts = AnalyzeOpts::default();
+    union_opts.checkers.insert(
+        "spell".into(),
+        mcphee_core::CheckerOverride {
+            enabled: Some(true),
+            order: None,
+            params: Default::default(),
+        },
+    );
+    let _ = engine.analyze_web("amongst", &union_opts).unwrap();
+    assert_eq!(
+        engine.classify("amongst", None).unwrap(),
+        engine.classify("amongst", Some(&AnalyzeOpts::default())).unwrap()
+    );
+
+    // 2. Corrupt/empty dictionary and unsupported SET encoding fail loudly
+    assert!(mcphee_core::HunspellDict::parse_bytes("empty", b"SET UTF-8\n", b"0\n").is_err());
+    assert!(mcphee_core::HunspellDict::parse_bytes("badenc", b"SET KOI8-R\n", b"1\nhello\n").is_err());
+    assert!(mcphee_core::HunspellDict::parse_bytes("badutf8", b"SET UTF-8\n", b"1\n\xff\xfe\n").is_err());
+
+    // 3. Deterministic Hunspell export order
+    let d1 = engine.dict_2026.as_ref().unwrap();
+    assert_eq!(d1.suggestable_words(2, 10), d1.suggestable_words(2, 10));
+    assert_eq!(d1.capitalized_only_words(), d1.capitalized_only_words());
+
+    // 4. Web and Android produce identical spans and text on customForms + URLs
+    engine.set_custom_forms(&["WeIrD".into()]);
+    let web_weird = engine
+        .local_fix_web("wierd https://example.com/teh", &AnalyzeOpts::default())
+        .unwrap();
+    assert_eq!(web_weird.text, "WeIrD https://example.com/teh");
+
+    #[cfg(feature = "android-api")]
+    {
+        let android_weird = engine
+            .plan_local_fix_android("wierd https://example.com/teh", "standard")
+            .unwrap();
+        assert_eq!(android_weird.text, web_weird.text);
+        assert_eq!(android_weird.edits.len(), web_weird.edits.len());
+        assert_eq!(android_weird.edits[0].start, web_weird.edits[0].start);
+        assert_eq!(android_weird.edits[0].end, web_weird.edits[0].end);
+        assert_eq!(android_weird.edits[0].to, web_weird.edits[0].to);
+    }
+
+    // 5. Plural key parity for 4-letter -s words ("owls", "jugs", "yaks")
+    assert_eq!(mcphee_core::text::plural_key("owls"), "owls");
+    assert_eq!(mcphee_core::text::plural_key("jugs"), "jugs");
+    assert_eq!(mcphee_core::text::plural_key("yaks"), "yaks");
+    assert_eq!(mcphee_core::text::plural_key("apples"), "apple");
 }

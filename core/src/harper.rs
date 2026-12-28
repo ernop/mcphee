@@ -46,7 +46,17 @@ pub fn is_harper_auto_rule(rule: &str) -> bool {
 struct Checker {
     profile: &'static str,
     linter: Option<LintGroup>,
-    failed: Option<(String, String)>,
+    /// Stores only `(fnv1a_64_hash, byte_len, code_place)` — never retains raw user draft text in memory.
+    failed: Option<(u64, usize, String)>,
+}
+
+fn text_fingerprint(text: &str) -> (u64, usize) {
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in text.as_bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    (h, text.len())
 }
 
 impl Checker {
@@ -211,8 +221,13 @@ fn check<T>(
     text: &str,
     work: impl FnOnce(&mut LintGroup) -> T,
 ) -> Result<T, String> {
+    let (fp_hash, fp_len) = text_fingerprint(text);
     let mut checker = checker.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, place)) = checker.failed.as_ref().filter(|(failed, _)| failed == text) {
+    if let Some((_, _, place)) = checker
+        .failed
+        .as_ref()
+        .filter(|(h, l, _)| *h == fp_hash && *l == fp_len)
+    {
         return Err(place.clone());
     }
     let result = catch_panic(|| {
@@ -225,7 +240,7 @@ fn check<T>(
         result
     });
     if let Err(place) = &result {
-        checker.failed = Some((text.to_string(), place.clone()));
+        checker.failed = Some((fp_hash, fp_len, place.clone()));
     }
     result
 }

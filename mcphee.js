@@ -2321,9 +2321,9 @@ var McPhee = (function () {
 
   var _utf8Encoder = new TextEncoder();
   var _utf8Decoder = new TextDecoder("utf-8");
-  var _wasmInstance = null;
-  var _wasmInitPromise = null;
-  var _wasmInitUrl = null;
+  var _wasmInstanceByUrl = new Map();
+  var _wasmPromiseByUrl = new Map();
+  var _defaultWasmInstance = null;
 
   function _resolveWasmBytes(wasmUrl, wasmBytes) {
     if (wasmBytes) {
@@ -2340,48 +2340,67 @@ var McPhee = (function () {
 
   function initWasm(options) {
     options = options || {};
-    if (_wasmInstance) return Promise.resolve(_wasmInstance);
-    var url = options.wasmUrl || _defaultWasmUrl;
-    if (_wasmInitPromise && (_wasmInitUrl === url || !options.wasmUrl)) {
-      return _wasmInitPromise;
+    if (options.wasmUrl && options.wasmBytes) {
+      return Promise.reject(new Error("McPhee.initWasm: pass either wasmUrl or wasmBytes, not both"));
     }
-    _wasmInitUrl = url;
-    _wasmInitPromise = _resolveWasmBytes(options.wasmUrl, options.wasmBytes).then(function (bytes) {
+    if (options.wasmBytes) {
+      return _resolveWasmBytes(null, options.wasmBytes).then(function (bytes) {
+        return WebAssembly.instantiate(bytes, {});
+      }).then(function (res) {
+        var inst = res.instance || res;
+        if (!_defaultWasmInstance) _defaultWasmInstance = inst;
+        return inst;
+      });
+    }
+    var url = options.wasmUrl || _defaultWasmUrl;
+    if (_wasmInstanceByUrl.has(url)) {
+      return Promise.resolve(_wasmInstanceByUrl.get(url));
+    }
+    if (_wasmPromiseByUrl.has(url)) {
+      return _wasmPromiseByUrl.get(url);
+    }
+    var p = _resolveWasmBytes(url, null).then(function (bytes) {
       return WebAssembly.instantiate(bytes, {});
     }).then(function (res) {
-      _wasmInstance = res.instance || res;
-      return _wasmInstance;
+      var inst = res.instance || res;
+      _wasmInstanceByUrl.set(url, inst);
+      if (!_defaultWasmInstance) _defaultWasmInstance = inst;
+      return inst;
     }).catch(function (err) {
-      _wasmInitPromise = null;
+      _wasmPromiseByUrl.delete(url);
       throw err;
     });
-    return _wasmInitPromise;
+    _wasmPromiseByUrl.set(url, p);
+    return p;
   }
 
-  function _requireWasm() {
-    if (!_wasmInstance) {
+  function _requireDefaultWasm() {
+    if (!_defaultWasmInstance) {
       throw new Error("McPhee: WASM engine is not initialized; await McPhee.create() or McPhee.initWasm() first");
     }
-    return _wasmInstance.exports;
+    return _defaultWasmInstance.exports;
   }
 
   function _allocCopy(exports, bytes) {
     var len = bytes.length;
-    var ptr = exports.mcphee_alloc(len);
+    var ptr = exports.mcphee_alloc(len) >>> 0;
     if (len > 0) {
+      if (ptr === 0) {
+        throw new Error("McPhee: WASM allocation failed for " + len + " bytes");
+      }
       new Uint8Array(exports.memory.buffer, ptr, len).set(bytes);
     }
     return { ptr: ptr, len: len };
   }
 
   function _readOutString(exports, outPtr) {
-    var outLen = exports.mcphee_result_len();
-    var view = new Uint8Array(exports.memory.buffer, outPtr, outLen);
+    var ptr = outPtr >>> 0;
+    var outLen = exports.mcphee_result_len() >>> 0;
+    var view = new Uint8Array(exports.memory.buffer, ptr, outLen);
     return _utf8Decoder.decode(view);
   }
 
-  function _wasmDispatch(handle, cmd, args) {
-    var exports = _requireWasm();
+  function _wasmDispatchOn(exports, handle, cmd, args) {
     var reqBytes = _utf8Encoder.encode(JSON.stringify({ cmd: cmd, args: args || {} }));
     var req = _allocCopy(exports, reqBytes);
     var outPtr;
@@ -2398,29 +2417,36 @@ var McPhee = (function () {
     return parsed.result;
   }
 
-  function _wasmLoadDict(handle, is2026, affBytes, dicBytes) {
-    var exports = _requireWasm();
+  function _wasmLoadDictOn(exports, handle, is2026, affBytes, dicBytes) {
     var aff = _allocCopy(exports, affBytes);
-    var dic = _allocCopy(exports, dicBytes);
-    try {
-      return exports.mcphee_load_dict(handle, is2026 ? 1 : 0, aff.ptr, aff.len, dic.ptr, dic.len);
-    } finally {
-      exports.mcphee_dealloc(aff.ptr, aff.len);
-      exports.mcphee_dealloc(dic.ptr, dic.len);
-    }
-  }
-
-  function _wasmLoadAsset(handle, kind, dataBytes) {
-    var exports = _requireWasm();
-    var kindBytes = _utf8Encoder.encode(kind);
-    var kAlloc = _allocCopy(exports, kindBytes);
-    var dAlloc = _allocCopy(exports, dataBytes);
+    var dic = null;
     var outPtr;
     try {
+      dic = _allocCopy(exports, dicBytes);
+      outPtr = exports.mcphee_load_dict(handle, is2026 ? 1 : 0, aff.ptr, aff.len, dic.ptr, dic.len);
+    } finally {
+      if (dic) exports.mcphee_dealloc(dic.ptr, dic.len);
+      exports.mcphee_dealloc(aff.ptr, aff.len);
+    }
+    var raw = _readOutString(exports, outPtr);
+    var parsed = JSON.parse(raw);
+    if (!parsed.ok) {
+      throw new Error(parsed.error || "McPhee WASM dictionary load failed");
+    }
+    return parsed.result;
+  }
+
+  function _wasmLoadAssetOn(exports, handle, kind, dataBytes) {
+    var kindBytes = _utf8Encoder.encode(kind);
+    var kAlloc = _allocCopy(exports, kindBytes);
+    var dAlloc = null;
+    var outPtr;
+    try {
+      dAlloc = _allocCopy(exports, dataBytes);
       outPtr = exports.mcphee_load_asset(handle, kAlloc.ptr, kAlloc.len, dAlloc.ptr, dAlloc.len);
     } finally {
+      if (dAlloc) exports.mcphee_dealloc(dAlloc.ptr, dAlloc.len);
       exports.mcphee_dealloc(kAlloc.ptr, kAlloc.len);
-      exports.mcphee_dealloc(dAlloc.ptr, dAlloc.len);
     }
     var raw = _readOutString(exports, outPtr);
     var parsed = JSON.parse(raw);
@@ -2485,13 +2511,13 @@ var McPhee = (function () {
 
   var PersonalStyle = {
     validate: function (bundle) {
-      return _wasmDispatch(0, "validatePersonalStyle", { bundle: bundle });
+      return _wasmDispatchOn(_requireDefaultWasm(), 0, "validatePersonalStyle", { bundle: bundle });
     },
     findQuotedSpans: function (text) {
-      return _wasmDispatch(0, "findQuotedSpans", { text: String(text || "") });
+      return _wasmDispatchOn(_requireDefaultWasm(), 0, "findQuotedSpans", { text: String(text || "") });
     },
     preserveCase: function (observed, replacement) {
-      return _wasmDispatch(0, "preserveStyleCase", {
+      return _wasmDispatchOn(_requireDefaultWasm(), 0, "preserveStyleCase", {
         observed: String(observed || ""),
         replacement: String(replacement || ""),
       });
@@ -2500,9 +2526,10 @@ var McPhee = (function () {
 
   // ---------- Checker facade (state + storage + sync in JS; analysis in Rust WASM) ----------
 
-  function Checker(handle, options, stats) {
+  function Checker(wasmInstance, handle, options, stats) {
     options = options || {};
     stats = stats || {};
+    this._wasmInstance = wasmInstance;
     this._handle = handle;
     this.storage = options.storage && typeof options.storage.load === "function"
       && typeof options.storage.save === "function"
@@ -2586,15 +2613,23 @@ var McPhee = (function () {
     this.onTelemetry = typeof options.onTelemetry === "function" ? options.onTelemetry : null;
     this._syncInFlight = null;
 
-    // Compatibility no-op caches for callers like extension storage reloaders.
-    this.suggestionCache = { clear: function () {} };
-    this.edit1Cache = { clear: function () {} };
-
     if (options.personalStyle && typeof options.personalStyle === "object") {
       this.setPersonalStyle(options.personalStyle, { persist: false });
     }
     this._syncAllToRust();
   }
+
+  Checker.prototype._requireAlive = function () {
+    if (!this._handle || !this._wasmInstance) {
+      throw new Error("McPhee: checker has been destroyed");
+    }
+    return this._wasmInstance.exports;
+  };
+
+  Checker.prototype._dispatch = function (cmd, args) {
+    var exports = this._requireAlive();
+    return _wasmDispatchOn(exports, this._handle, cmd, args);
+  };
 
   Checker.prototype._syncAllToRust = function () {
     var extraArr = Array.from(this.extraWords).sort();
@@ -2621,7 +2656,7 @@ var McPhee = (function () {
       personalStyle: this.personalStyle,
     };
     if (this._autofixOverrides) cfg.autofixMap = this._autofixOverrides;
-    _wasmDispatch(this._handle, "configure", cfg);
+    this._dispatch("configure", cfg);
   };
 
   Checker.prototype._syncVolatileToRust = function () {
@@ -2629,15 +2664,18 @@ var McPhee = (function () {
     var sig = extraArr.join("\u0000");
     if (sig !== this._lastExtraSig) {
       this._lastExtraSig = sig;
-      _wasmDispatch(this._handle, "configure", { extraWords: extraArr });
+      this._dispatch("configure", { extraWords: extraArr });
     }
   };
 
   Checker.prototype.destroy = function () {
-    if (this._handle && _wasmInstance) {
-      _wasmInstance.exports.mcphee_destroy(this._handle);
-      this._handle = 0;
+    if (this._handle && this._wasmInstance) {
+      this._wasmInstance.exports.mcphee_destroy(this._handle);
     }
+    this._handle = 0;
+    this._wasmInstance = null;
+    this._thesaurusPromise = null;
+    this._syncInFlight = null;
   };
 
   Checker.prototype.setTelemetryHandler = function (fn) {
@@ -2710,11 +2748,14 @@ var McPhee = (function () {
     return headers;
   };
 
-  Checker.prototype._applyRemoteState = function (data) {
+  Checker.prototype._applyRemoteState = function (data, pendingQueue) {
     if (!data || typeof data !== "object") return false;
+    var q = pendingQueue || {};
     var changed = false;
     if (Array.isArray(data.words)) {
       var nextWords = new Set(data.words.map(spellingKey).filter(Boolean));
+      (q.remove || []).forEach(function (w) { nextWords.delete(spellingKey(w)); });
+      (q.add || []).forEach(function (w) { var k = spellingKey(w); if (k) nextWords.add(k); });
       if (nextWords.size !== this.customWords.size
         || Array.from(nextWords).some(function (w) { return !this.customWords.has(w); }, this)) {
         this.customWords = nextWords;
@@ -2724,6 +2765,8 @@ var McPhee = (function () {
     }
     if (Array.isArray(data.ignored)) {
       var nextIgnored = new Set(data.ignored.map(spellingKey).filter(Boolean));
+      (q.ignoreRemove || []).forEach(function (w) { nextIgnored.delete(spellingKey(w)); });
+      (q.ignoreAdd || []).forEach(function (w) { var k = spellingKey(w); if (k) nextIgnored.add(k); });
       if (nextIgnored.size !== this.ignoredWords.size
         || Array.from(nextIgnored).some(function (w) { return !this.ignoredWords.has(w); }, this)) {
         this.ignoredWords = nextIgnored;
@@ -2733,6 +2776,8 @@ var McPhee = (function () {
     }
     if (Array.isArray(data.notRare)) {
       var nextNotRare = new Set(data.notRare.map(function (w) { return pluralKey(normWord(w)); }).filter(Boolean));
+      (q.notRareRemove || []).forEach(function (w) { nextNotRare.delete(pluralKey(normWord(w))); });
+      (q.notRareAdd || []).forEach(function (w) { var k = pluralKey(normWord(w)); if (k) nextNotRare.add(k); });
       if (nextNotRare.size !== this.notRareWords.size
         || Array.from(nextNotRare).some(function (w) { return !this.notRareWords.has(w); }, this)) {
         this.notRareWords = nextNotRare;
@@ -2746,16 +2791,25 @@ var McPhee = (function () {
     return changed;
   };
 
+  function queueCount(q) {
+    if (!q) return 0;
+    return (q.add ? q.add.length : 0) + (q.remove ? q.remove.length : 0)
+      + (q.ignoreAdd ? q.ignoreAdd.length : 0) + (q.ignoreRemove ? q.ignoreRemove.length : 0)
+      + (q.notRareAdd ? q.notRareAdd.length : 0) + (q.notRareRemove ? q.notRareRemove.length : 0);
+  }
+
   Checker.prototype.syncRemote = function () {
+    if (!this._handle || !this._wasmInstance) {
+      return Promise.reject(new Error("McPhee: checker has been destroyed"));
+    }
     if (!this.remote || !this.remote.url || typeof fetch !== "function") {
       return Promise.resolve({ ok: false, skipped: true });
     }
     if (this._syncInFlight) return this._syncInFlight;
     var self = this;
+    var reqUrl = this.remote.url;
     var queue = this._readSyncQueue();
-    var hasQueue = !!(queue.add.length || queue.remove.length
-      || queue.ignoreAdd.length || queue.ignoreRemove.length
-      || queue.notRareAdd.length || queue.notRareRemove.length);
+    var hasQueue = queueCount(queue) > 0;
     var alreadySeeded = !!this._readStore(this.syncSeededKey, false);
     var localSeed = !hasQueue && !alreadySeeded
       && !!(this.customWords.size || this.ignoredWords.size || this.notRareWords.size);
@@ -2775,15 +2829,23 @@ var McPhee = (function () {
         notRareRemove: queue.notRareRemove,
       });
     }
-    var run = fetch(this.remote.url, fetchOpts).then(function (r) {
+    var run = fetch(reqUrl, fetchOpts).then(function (r) {
       if (!r.ok) throw new Error("HTTP " + r.status);
       return r.json();
     }).then(function (data) {
+      if (!self._handle || !self._wasmInstance || !self.remote || self.remote.url !== reqUrl) {
+        return { ok: false, skipped: true };
+      }
+      var liveQueue = self._readSyncQueue();
       var pendingAfter = 0;
       if (hasQueue) {
-        var sub = subtractSyncedQueue(self._readSyncQueue(), queue);
-        self._writeStore(self.syncQueueKey, sub.queue);
+        var sub = subtractSyncedQueue(liveQueue, queue);
+        liveQueue = sub.queue;
+        self._writeStore(self.syncQueueKey, liveQueue);
         pendingAfter = sub.remaining;
+      } else {
+        // Re-check queue for mutations queued while GET was in flight.
+        pendingAfter = queueCount(liveQueue);
       }
       var changed = false;
       if (localSeed && data && typeof data === "object") {
@@ -2809,22 +2871,22 @@ var McPhee = (function () {
           self._syncAllToRust();
         }
         self._writeStore(self.syncSeededKey, true);
-        if (missingWords.length || missingIgnored.length || missingNotRare.length) {
-          var liveQ = self._readSyncQueue();
-          missingWords.forEach(function (w) { if (liveQ.add.indexOf(w) === -1) liveQ.add.push(w); });
-          missingIgnored.forEach(function (w) { if (liveQ.ignoreAdd.indexOf(w) === -1) liveQ.ignoreAdd.push(w); });
-          missingNotRare.forEach(function (w) { if (liveQ.notRareAdd.indexOf(w) === -1) liveQ.notRareAdd.push(w); });
-          self._writeStore(self.syncQueueKey, liveQ);
+        if (missingWords.length || missingIgnored.length || missingNotRare.length || pendingAfter > 0) {
+          missingWords.forEach(function (w) { if (liveQueue.add.indexOf(w) === -1) liveQueue.add.push(w); });
+          missingIgnored.forEach(function (w) { if (liveQueue.ignoreAdd.indexOf(w) === -1) liveQueue.ignoreAdd.push(w); });
+          missingNotRare.forEach(function (w) { if (liveQueue.notRareAdd.indexOf(w) === -1) liveQueue.notRareAdd.push(w); });
+          self._writeStore(self.syncQueueKey, liveQueue);
           self._syncInFlight = null;
           return self.syncRemote();
         }
       } else {
         self._writeStore(self.syncSeededKey, true);
+        // Apply incoming snapshot while preserving any local mutations still queued!
+        changed = self._applyRemoteState(data, liveQueue);
         if (pendingAfter > 0) {
           self._syncInFlight = null;
           return self.syncRemote();
         }
-        changed = self._applyRemoteState(data);
       }
       if (self.remote && typeof self.remote.onSync === "function") {
         self.remote.onSync(Object.assign({ changed: changed }, data));
@@ -2844,14 +2906,14 @@ var McPhee = (function () {
 
   Checker.prototype.ignoreRepeat = function (value) {
     this.ignoredRepeats.add(repeatKey(value));
-    _wasmDispatch(this._handle, "configure", { ignoredRepeats: Array.from(this.ignoredRepeats) });
+    this._dispatch("configure", { ignoredRepeats: Array.from(this.ignoredRepeats) });
   };
 
   Checker.prototype.ignoreOriginSuggestion = function (word) {
     var lower = spellingKey(word);
     if (lower) {
       this.ignoredOriginSuggestions.add(lower);
-      _wasmDispatch(this._handle, "configure", {
+      this._dispatch("configure", {
         ignoredOriginSuggestions: Array.from(this.ignoredOriginSuggestions),
       });
     }
@@ -2877,7 +2939,7 @@ var McPhee = (function () {
       });
     }
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { notRareWords: Array.from(this.notRareWords) });
+      this._dispatch("configure", { notRareWords: Array.from(this.notRareWords) });
     }
   };
 
@@ -2889,7 +2951,7 @@ var McPhee = (function () {
     var key = pluralKey(normWord(String(word)));
     this.notRareWords.add(key);
     this.saveNotRareWords();
-    _wasmDispatch(this._handle, "configure", { notRareWords: Array.from(this.notRareWords) });
+    this._dispatch("configure", { notRareWords: Array.from(this.notRareWords) });
     this._queueSync("notRareAdd", "notRareRemove", key);
     this._emitTelemetry({ kind: "dict_not_rare", before_word: key, after_word: key });
   };
@@ -2898,7 +2960,7 @@ var McPhee = (function () {
     var key = pluralKey(normWord(String(word)));
     this.notRareWords.delete(key);
     this.saveNotRareWords();
-    _wasmDispatch(this._handle, "configure", { notRareWords: Array.from(this.notRareWords) });
+    this._dispatch("configure", { notRareWords: Array.from(this.notRareWords) });
     this._queueSync("notRareRemove", "notRareAdd", key);
   };
 
@@ -2917,7 +2979,7 @@ var McPhee = (function () {
       });
     }
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
+      this._dispatch("configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
     }
   };
 
@@ -2930,14 +2992,14 @@ var McPhee = (function () {
     if (!key) return;
     this.repeatExemptWords.add(key);
     this.saveRepeatExemptWords();
-    _wasmDispatch(this._handle, "configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
+    this._dispatch("configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
   };
 
   Checker.prototype.unmarkRepeatExempt = function (word) {
     var key = pluralKey(normWord(String(word)));
     this.repeatExemptWords.delete(key);
     this.saveRepeatExemptWords();
-    _wasmDispatch(this._handle, "configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
+    this._dispatch("configure", { repeatExemptWords: Array.from(this.repeatExemptWords) });
   };
 
   Checker.prototype.listRepeatExemptWords = function () {
@@ -2955,7 +3017,7 @@ var McPhee = (function () {
       }, this);
     }
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { personalTypos: this.personalTypos });
+      this._dispatch("configure", { personalTypos: this.personalTypos });
     }
   };
 
@@ -2969,7 +3031,7 @@ var McPhee = (function () {
     if (!lk || !rv || lk === spellingKey(rv)) return false;
     this.personalTypos[lk] = rv;
     this.savePersonalTypos();
-    _wasmDispatch(this._handle, "configure", { personalTypos: this.personalTypos });
+    this._dispatch("configure", { personalTypos: this.personalTypos });
     return true;
   };
 
@@ -2978,7 +3040,7 @@ var McPhee = (function () {
     if (!Object.prototype.hasOwnProperty.call(this.personalTypos, lk)) return false;
     delete this.personalTypos[lk];
     this.savePersonalTypos();
-    _wasmDispatch(this._handle, "configure", { personalTypos: this.personalTypos });
+    this._dispatch("configure", { personalTypos: this.personalTypos });
     return true;
   };
 
@@ -3004,7 +3066,7 @@ var McPhee = (function () {
       }, this);
     }
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", {
+      this._dispatch("configure", {
         snippets: this.snippets.map(function (s) {
           return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
         }),
@@ -3032,7 +3094,7 @@ var McPhee = (function () {
       isPrivate: isPrivate,
     });
     this.saveSnippets();
-    _wasmDispatch(this._handle, "configure", {
+    this._dispatch("configure", {
       snippets: this.snippets.map(function (s) {
         return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
       }),
@@ -3046,7 +3108,7 @@ var McPhee = (function () {
     this.snippets = this.snippets.filter(function (s) { return s.triggerKey !== key; });
     if (this.snippets.length !== before) {
       this.saveSnippets();
-      _wasmDispatch(this._handle, "configure", {
+      this._dispatch("configure", {
         snippets: this.snippets.map(function (s) {
           return { trigger: s.trigger, expansion: s.expansion, isPrivate: s.isPrivate };
         }),
@@ -3063,7 +3125,7 @@ var McPhee = (function () {
   };
 
   Checker.prototype.matchSnippets = function (prefix, opts) {
-    return _wasmDispatch(this._handle, "matchSnippets", {
+    return this._dispatch("matchSnippets", {
       prefix: String(prefix || ""),
       allowPrivate: !(opts && opts.allowPrivate === false),
     });
@@ -3073,7 +3135,7 @@ var McPhee = (function () {
     var stored = this._readStore(this.ignoreStorageKey, []);
     this.ignoredWords = new Set(Array.isArray(stored) ? stored.map(spellingKey).filter(Boolean) : []);
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { ignoredWords: Array.from(this.ignoredWords) });
+      this._dispatch("configure", { ignoredWords: Array.from(this.ignoredWords) });
     }
   };
 
@@ -3085,7 +3147,7 @@ var McPhee = (function () {
     var key = spellingKey(String(word));
     this.ignoredWords.add(key);
     this.saveIgnoredWords();
-    _wasmDispatch(this._handle, "configure", { ignoredWords: Array.from(this.ignoredWords) });
+    this._dispatch("configure", { ignoredWords: Array.from(this.ignoredWords) });
     this._queueSync("ignoreAdd", "ignoreRemove", key);
     this._emitTelemetry({ kind: "dict_ignore", before_word: key, after_word: key });
   };
@@ -3094,7 +3156,7 @@ var McPhee = (function () {
     var key = spellingKey(String(word));
     this.ignoredWords.delete(key);
     this.saveIgnoredWords();
-    _wasmDispatch(this._handle, "configure", { ignoredWords: Array.from(this.ignoredWords) });
+    this._dispatch("configure", { ignoredWords: Array.from(this.ignoredWords) });
     this._queueSync("ignoreRemove", "ignoreAdd", key);
     this._emitTelemetry({ kind: "dict_unignore", before_word: key, after_word: key });
   };
@@ -3103,7 +3165,7 @@ var McPhee = (function () {
     var prev = Array.from(this.ignoredWords);
     this.ignoredWords.clear();
     this.saveIgnoredWords();
-    _wasmDispatch(this._handle, "configure", { ignoredWords: [] });
+    this._dispatch("configure", { ignoredWords: [] });
     if (this.remote && prev.length) {
       var q = this._readSyncQueue();
       prev.forEach(function (w) {
@@ -3123,7 +3185,7 @@ var McPhee = (function () {
     var stored = this._readStore(this.storageKey, []);
     this.customWords = new Set(Array.isArray(stored) ? stored.map(spellingKey).filter(Boolean) : []);
     if (this._handle) {
-      _wasmDispatch(this._handle, "configure", { customWords: Array.from(this.customWords) });
+      this._dispatch("configure", { customWords: Array.from(this.customWords) });
     }
   };
 
@@ -3134,7 +3196,7 @@ var McPhee = (function () {
   Checker.prototype.loadPersonalStyle = function () {
     var stored = this._readStore(this.personalStyleStorageKey, null);
     if (stored && typeof stored === "object") {
-      var check = PersonalStyle.validate(stored);
+      var check = _wasmDispatchOn(this._requireAlive(), 0, "validatePersonalStyle", { bundle: stored });
       if (check.valid) {
         this.personalStyle = Object.assign({ schemaVersion: 1 }, stored);
       }
@@ -3150,7 +3212,7 @@ var McPhee = (function () {
       preferredForms: [],
       consistencyRules: [],
     }, bundle);
-    _wasmDispatch(this._handle, "configure", { personalStyle: normalized });
+    this._dispatch("configure", { personalStyle: normalized });
     this.personalStyle = normalized;
     if (!opts || opts.persist !== false) {
       this._writeStore(this.personalStyleStorageKey, this.personalStyle);
@@ -3166,7 +3228,7 @@ var McPhee = (function () {
     var key = spellingKey(String(word));
     this.customWords.add(key);
     this.saveCustomDict();
-    _wasmDispatch(this._handle, "configure", { customWords: Array.from(this.customWords) });
+    this._dispatch("configure", { customWords: Array.from(this.customWords) });
     this._queueSync("add", "remove", key);
     this._emitTelemetry({ kind: "dict_add", before_word: key, after_word: key });
   };
@@ -3175,7 +3237,7 @@ var McPhee = (function () {
     var key = spellingKey(String(word));
     this.customWords.delete(key);
     this.saveCustomDict();
-    _wasmDispatch(this._handle, "configure", { customWords: Array.from(this.customWords) });
+    this._dispatch("configure", { customWords: Array.from(this.customWords) });
     this._queueSync("remove", "add", key);
   };
 
@@ -3195,7 +3257,7 @@ var McPhee = (function () {
     });
     if (addedWords.length) {
       this.saveCustomDict();
-      _wasmDispatch(this._handle, "configure", { customWords: Array.from(this.customWords) });
+      this._dispatch("configure", { customWords: Array.from(this.customWords) });
       if (this.remote) {
         var q = this._readSyncQueue();
         addedWords.forEach(function (w) {
@@ -3227,7 +3289,11 @@ var McPhee = (function () {
         re.lastIndex = 0;
         var m;
         while ((m = re.exec(text)) !== null) {
-          if (m[0].length === 0) { re.lastIndex++; continue; }
+          if (m[0].length === 0) {
+            var cp = text.codePointAt(re.lastIndex);
+            re.lastIndex += (cp !== undefined && cp > 0xFFFF) ? 2 : 1;
+            continue;
+          }
           ranges.push([m.index, m.index + m[0].length]);
         }
       });
@@ -3260,7 +3326,17 @@ var McPhee = (function () {
     if (typeof opts.force === "boolean") out.force = opts.force;
     if (Array.isArray(opts.originGroups)) out.originGroups = opts.originGroups;
     if (typeof text === "string") {
-      out.excludeRanges = this.excludedRanges(text, opts);
+      var hasExplicitNull = opts.exclude === null || (opts.exclude === undefined && this.exclude === null && opts.excludeMode === "none");
+      if (opts.exclude === null || opts.excludeMode === "none") {
+        out.excludeMode = "none";
+      } else {
+        out.excludeMode = opts.excludeMode || "core";
+        var customRanges = this.excludedRanges(text, opts);
+        if (customRanges.length) {
+          out.excludeRanges = customRanges;
+        }
+      }
+      void hasExplicitNull;
     }
     return out;
   };
@@ -3268,30 +3344,30 @@ var McPhee = (function () {
   // ---------- Rust-backed analysis API ----------
 
   Checker.prototype.availableCheckers = function () {
-    return _wasmDispatch(this._handle, "availableCheckers", {});
+    return this._dispatch("availableCheckers", {});
   };
 
   Checker.prototype.resolveCheckers = function (opts) {
-    return _wasmDispatch(this._handle, "resolveCheckers", {
+    return this._dispatch("resolveCheckers", {
       opts: this._serializeOpts(null, opts),
     });
   };
 
   Checker.prototype.resolveRules = function (opts) {
-    return _wasmDispatch(this._handle, "resolveRules", {
+    return this._dispatch("resolveRules", {
       opts: this._serializeOpts(null, opts),
     });
   };
 
   Checker.prototype.sectionRank = function (opts) {
-    return _wasmDispatch(this._handle, "sectionRank", {
+    return this._dispatch("sectionRank", {
       opts: this._serializeOpts(null, opts),
     });
   };
 
   Checker.prototype.dictHas = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "dictHas", {
+    return this._dispatch("dictHas", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
@@ -3299,7 +3375,7 @@ var McPhee = (function () {
 
   Checker.prototype.classify = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "classify", {
+    return this._dispatch("classify", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
@@ -3307,20 +3383,20 @@ var McPhee = (function () {
 
   Checker.prototype.tokenOk = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "tokenOk", {
+    return this._dispatch("tokenOk", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
   };
 
   Checker.prototype.rankOf = function (norm) {
-    var r = _wasmDispatch(this._handle, "rankOf", { norm: String(norm || "") });
+    var r = this._dispatch("rankOf", { norm: String(norm || "") });
     if (!r || !r.loaded) return null;
     return r.rank === null || r.rank === undefined ? Infinity : r.rank;
   };
 
   Checker.prototype.lmCost = function (prevLower, lower) {
-    return _wasmDispatch(this._handle, "lmCost", {
+    return this._dispatch("lmCost", {
       prev: prevLower || null,
       word: String(lower || ""),
     });
@@ -3328,7 +3404,7 @@ var McPhee = (function () {
 
   Checker.prototype.suggest = function (word, limit, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "suggest", {
+    return this._dispatch("suggest", {
       word: String(word || ""),
       limit: limit || 3,
       opts: opts ? this._serializeOpts(null, opts) : null,
@@ -3337,7 +3413,7 @@ var McPhee = (function () {
 
   Checker.prototype.pickCorrection = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "pickCorrection", {
+    return this._dispatch("pickCorrection", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
@@ -3349,7 +3425,7 @@ var McPhee = (function () {
 
   Checker.prototype.pickRegionFix = function (left, right, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "pickRegionFix", {
+    return this._dispatch("pickRegionFix", {
       left: String(left || ""),
       right: String(right || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
@@ -3359,7 +3435,7 @@ var McPhee = (function () {
   Checker.prototype.decodePhraseWindow = function (rawPhrase, opts) {
     this._syncVolatileToRust();
     opts = opts || {};
-    return _wasmDispatch(this._handle, "decodePhraseWindow", {
+    return this._dispatch("decodePhraseWindow", {
       rawPhrase: String(rawPhrase || ""),
       leftContext: opts.leftContext || null,
       rightContext: opts.rightContext || null,
@@ -3371,7 +3447,7 @@ var McPhee = (function () {
 
   Checker.prototype.findProtectedSpans = function (text, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "findProtectedSpans", {
+    return this._dispatch("findProtectedSpans", {
       text: String(text || ""),
       opts: this._serializeOpts(String(text || ""), opts),
     });
@@ -3380,7 +3456,7 @@ var McPhee = (function () {
   Checker.prototype.analyze = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "analyze", {
+    return this._dispatch("analyze", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -3389,7 +3465,7 @@ var McPhee = (function () {
   Checker.prototype.nearestMisspellingBehind = function (text, caret, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "nearestMisspellingBehind", {
+    return this._dispatch("nearestMisspellingBehind", {
       text: str,
       caret: caret,
       opts: this._serializeOpts(str, opts),
@@ -3401,7 +3477,7 @@ var McPhee = (function () {
     var str = String(text || "");
     var cleanOpts = Object.assign({}, opts || {});
     delete cleanOpts.caret;
-    return _wasmDispatch(this._handle, "localFix", {
+    return this._dispatch("localFix", {
       text: str,
       opts: this._serializeOpts(str, cleanOpts),
     });
@@ -3409,7 +3485,7 @@ var McPhee = (function () {
 
   Checker.prototype.capsStartCase = function (word, opts) {
     this._syncVolatileToRust();
-    return _wasmDispatch(this._handle, "capsStartCase", {
+    return this._dispatch("capsStartCase", {
       word: String(word || ""),
       opts: opts ? this._serializeOpts(null, opts) : null,
     });
@@ -3418,7 +3494,7 @@ var McPhee = (function () {
   Checker.prototype.capsObservations = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "capsObservations", {
+    return this._dispatch("capsObservations", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -3427,7 +3503,7 @@ var McPhee = (function () {
   Checker.prototype.capsReport = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "capsReport", {
+    return this._dispatch("capsReport", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -3436,7 +3512,7 @@ var McPhee = (function () {
   Checker.prototype.capsChanges = function (text, styleId, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "capsChanges", {
+    return this._dispatch("capsChanges", {
       text: str,
       styleId: String(styleId || ""),
       opts: this._serializeOpts(str, opts),
@@ -3444,7 +3520,7 @@ var McPhee = (function () {
   };
 
   Checker.prototype.applyCapsChanges = function (text, changes) {
-    return _wasmDispatch(this._handle, "applyCapsChanges", {
+    return this._dispatch("applyCapsChanges", {
       text: String(text || ""),
       changes: changes || [],
     });
@@ -3453,7 +3529,7 @@ var McPhee = (function () {
   Checker.prototype.convertCaps = function (text, styleId, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "convertCaps", {
+    return this._dispatch("convertCaps", {
       text: str,
       styleId: String(styleId || ""),
       opts: this._serializeOpts(str, opts),
@@ -3463,7 +3539,7 @@ var McPhee = (function () {
   Checker.prototype.capsDepartures = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "capsDepartures", {
+    return this._dispatch("capsDepartures", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -3471,7 +3547,7 @@ var McPhee = (function () {
 
   Checker.prototype.concordance = function (text, word, opts) {
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "concordance", {
+    return this._dispatch("concordance", {
       text: str,
       word: String(word || ""),
       opts: this._serializeOpts(str, opts),
@@ -3482,7 +3558,7 @@ var McPhee = (function () {
     this._syncVolatileToRust();
     opts = opts || {};
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "repetitionReport", {
+    return this._dispatch("repetitionReport", {
       text: str,
       minLength: opts.minLength || 3,
       limit: opts.limit || 25,
@@ -3491,17 +3567,17 @@ var McPhee = (function () {
   };
 
   Checker.prototype.wordOrigin = function (word) {
-    return _wasmDispatch(this._handle, "wordOrigin", { word: String(word || "") });
+    return this._dispatch("wordOrigin", { word: String(word || "") });
   };
 
   Checker.prototype.angloSuggestions = function (word) {
-    return _wasmDispatch(this._handle, "angloSuggestions", { word: String(word || "") });
+    return this._dispatch("angloSuggestions", { word: String(word || "") });
   };
 
   Checker.prototype.originReport = function (text, opts) {
     this._syncVolatileToRust();
     var str = String(text || "");
-    return _wasmDispatch(this._handle, "originReport", {
+    return this._dispatch("originReport", {
       text: str,
       opts: this._serializeOpts(str, opts),
     });
@@ -3513,7 +3589,7 @@ var McPhee = (function () {
     var spans = Array.isArray(existingIssues)
       ? existingIssues.map(function (it) { return [it.start, it.end]; })
       : null;
-    return _wasmDispatch(this._handle, "originMarks", {
+    return this._dispatch("originMarks", {
       text: str,
       opts: this._serializeOpts(str, opts),
       existingIssueSpans: spans,
@@ -3521,12 +3597,12 @@ var McPhee = (function () {
   };
 
   Checker.prototype.wordAncestry = function (word) {
-    return _wasmDispatch(this._handle, "wordAncestry", { word: String(word || "") });
+    return this._dispatch("wordAncestry", { word: String(word || "") });
   };
 
   Checker.prototype.lookupSynonyms = function (word, opts) {
     opts = opts || {};
-    return _wasmDispatch(this._handle, "lookupSynonyms", {
+    return this._dispatch("lookupSynonyms", {
       word: String(word || ""),
       prevWord: opts.prevWord ? String(opts.prevWord) : "",
     });
@@ -3534,11 +3610,16 @@ var McPhee = (function () {
 
   Checker.prototype.loadThesaurus = function () {
     var self = this;
+    if (!self._handle || !self._wasmInstance) {
+      return Promise.reject(new Error("McPhee: checker has been destroyed"));
+    }
     if (self.thesaurus) return Promise.resolve(self.thesaurus);
     if (self._thesaurusPromise) return self._thesaurusPromise;
     if (!self.thesaurusUrl) {
       return Promise.reject(new Error("McPhee: thesaurusUrl is not configured"));
     }
+    var ownerInst = self._wasmInstance;
+    var ownerHandle = self._handle;
     self._thesaurusPromise = fetch(self.thesaurusUrl).then(function (r) {
       if (!r.ok) {
         throw new Error("McPhee: failed to load thesaurus " + self.thesaurusUrl + " (HTTP " + r.status + ")");
@@ -3547,7 +3628,12 @@ var McPhee = (function () {
         ? r.arrayBuffer().then(function (b) { return new Uint8Array(b); })
         : r.text().then(function (t) { return _utf8Encoder.encode(t); });
     }).then(function (bytes) {
-      var res = _wasmLoadAsset(self._handle, "thesaurus", bytes);
+      if (!self._handle || self._handle !== ownerHandle || self._wasmInstance !== ownerInst) {
+        throw new Error("McPhee: checker was destroyed while loading thesaurus");
+      }
+      var res = _wasmLoadAssetOn(ownerInst.exports, ownerHandle, "thesaurus", bytes);
+      self.stats.thesaurusRoots = res.roots || 0;
+      self.stats.thesaurusVerbs = res.verbs || 0;
       self.thesaurus = {
         roots: { size: res.roots || 0 },
         verbs: { size: res.verbs || 0 },
@@ -3648,6 +3734,9 @@ var McPhee = (function () {
     if (!options || !options.affUrl || !options.dicUrl) {
       return Promise.reject(new Error("McPhee.create requires { affUrl, dicUrl }"));
     }
+    if (!!options.affUrl2026 !== !!options.dicUrl2026) {
+      return Promise.reject(new Error("McPhee.create requires both affUrl2026 and dicUrl2026 when configuring the 2026 dictionary"));
+    }
     var loads = [
       initWasm(options),
       fetchBytes(options.affUrl),
@@ -3679,33 +3768,42 @@ var McPhee = (function () {
       loads.push(fetchBytes(options.namesUrl));
     }
     return Promise.all(loads).then(function (parts) {
-      var exports = parts[0].exports;
-      var handle = exports.mcphee_create();
-      _wasmLoadDict(handle, false, parts[1], parts[2]);
-      if (idx2026 >= 0) {
-        _wasmLoadDict(handle, true, parts[idx2026], parts[idx2026 + 1]);
+      var wasmInstance = parts[0];
+      var exports = wasmInstance.exports;
+      var handle = exports.mcphee_create() >>> 0;
+      if (!handle) {
+        throw new Error("McPhee: failed to allocate WASM engine handle");
       }
-      if (idxFreq >= 0 && parts[idxFreq]) {
-        _wasmLoadAsset(handle, "freq", parts[idxFreq]);
+      try {
+        _wasmLoadDictOn(exports, handle, false, parts[1], parts[2]);
+        if (idx2026 >= 0) {
+          _wasmLoadDictOn(exports, handle, true, parts[idx2026], parts[idx2026 + 1]);
+        }
+        if (idxFreq >= 0 && parts[idxFreq]) {
+          _wasmLoadAssetOn(exports, handle, "freq", parts[idxFreq]);
+        }
+        if (idxBigrams >= 0 && parts[idxBigrams]) {
+          _wasmLoadAssetOn(exports, handle, "bigrams", parts[idxBigrams]);
+        }
+        if (idxOrigins >= 0 && parts[idxOrigins]) {
+          _wasmLoadAssetOn(exports, handle, "origins", parts[idxOrigins]);
+        }
+        if (idxNames >= 0 && parts[idxNames]) {
+          _wasmLoadAssetOn(exports, handle, "names", parts[idxNames]);
+        }
+        if (typeof options.thesaurus === "string" && options.thesaurus) {
+          _wasmLoadAssetOn(exports, handle, "thesaurus", _utf8Encoder.encode(options.thesaurus));
+        }
+        var stats = _wasmDispatchOn(exports, handle, "stats", {});
+        var checker = new Checker(wasmInstance, handle, options, stats);
+        if (checker.remote && options.autoSync !== false) {
+          checker.syncRemote();
+        }
+        return checker;
+      } catch (err) {
+        exports.mcphee_destroy(handle);
+        throw err;
       }
-      if (idxBigrams >= 0 && parts[idxBigrams]) {
-        _wasmLoadAsset(handle, "bigrams", parts[idxBigrams]);
-      }
-      if (idxOrigins >= 0 && parts[idxOrigins]) {
-        _wasmLoadAsset(handle, "origins", parts[idxOrigins]);
-      }
-      if (idxNames >= 0 && parts[idxNames]) {
-        _wasmLoadAsset(handle, "names", parts[idxNames]);
-      }
-      if (typeof options.thesaurus === "string" && options.thesaurus) {
-        _wasmLoadAsset(handle, "thesaurus", _utf8Encoder.encode(options.thesaurus));
-      }
-      var stats = _wasmDispatch(handle, "stats", {});
-      var checker = new Checker(handle, options, stats);
-      if (checker.remote && options.autoSync !== false) {
-        checker.syncRemote();
-      }
-      return checker;
     });
   }
 
@@ -3892,7 +3990,17 @@ var McPhee = (function () {
       backdrop.scrollLeft = textarea.scrollLeft;
     }
 
+    function isPasswordInput() {
+      return textarea.tagName === "INPUT" && (textarea.type || "").toLowerCase() === "password";
+    }
+
     function refresh(force) {
+      if (isPasswordInput()) {
+        backdrop.innerHTML = "";
+        backdrop.style.visibility = "hidden";
+        lastRendered = null;
+        return;
+      }
       if (!enabled) return;
       if (force === true || integrityFailed) {
         mirrorStyles();
@@ -3960,6 +4068,11 @@ var McPhee = (function () {
     document.addEventListener("selectionchange", onSelectionChange);
 
     function caretRectForOffset(start, end) {
+      if (isPasswordInput()) {
+        backdrop.innerHTML = "";
+        backdrop.style.visibility = "hidden";
+        return null;
+      }
       if (enabled) {
         refresh();
       } else {
@@ -4008,6 +4121,11 @@ var McPhee = (function () {
     if (enabled && !(opts && opts.deferInitialRefresh)) refresh();
 
     function scrollToOffset(offset) {
+      if (isPasswordInput()) {
+        backdrop.innerHTML = "";
+        backdrop.style.visibility = "hidden";
+        return;
+      }
       if (enabled) {
         refresh();
       } else {
@@ -4229,8 +4347,28 @@ var McPhee = (function () {
     }
 
     function replaceAllOccurrences(word, replacement) {
-      self.applyWordReplacement(textarea, word, replacement, analyzeOpts);
+      var applied = self.applyWordReplacement(textarea, word, replacement, analyzeOpts);
       afterAction();
+      return applied;
+    }
+
+    function replaceGroupOccurrences(word, classification, regionTo, ctxKey, replacement) {
+      var analyzeNoCaret = Object.assign({}, analyzeOpts);
+      delete analyzeNoCaret.caret;
+      var edits = self.analyze(textarea.value, analyzeNoCaret).filter(function (issue) {
+        if (issue.kind !== "word" || issue.value !== word || issue.classification !== classification) {
+          return false;
+        }
+        var curReg = issue.regionFix ? issue.regionFix.to : "";
+        var curCtx = issue.contextFix ? issue.contextFix.to
+          : (issue.contextSuggestions && issue.contextSuggestions.length ? issue.contextSuggestions[0] : "");
+        return curReg === (regionTo || "") && curCtx === (ctxKey || "");
+      }).map(function (issue) {
+        return { start: issue.start, end: issue.end, to: replacement };
+      });
+      var applied = applyEdits(textarea, edits);
+      afterAction();
+      return applied;
     }
 
     function button(label, className, onClick) {
@@ -4321,31 +4459,34 @@ var McPhee = (function () {
         return issue.kind === "word" && issue.value === word
           && issue.regionFix && issue.regionFix.to === replacement;
       }).map(function (issue) { return issue.regionFix; });
-      applyEdits(textarea, fixes);
+      var applied = applyEdits(textarea, fixes);
       afterAction();
+      return applied;
     }
 
-    function wordRow(value, classification, count, regionTo, contextSuggestions) {
+    function wordRow(value, classification, count, regionTo, contextSuggestions, ctxKey, spans) {
       var label = document.createElement("span");
       label.className = "mcphee-panel-word mcphee-panel-word-" + classification;
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var main = [label];
       var fixBtns = [];
       var offeredList = [];
+      var isScoped = !!(regionTo || ctxKey);
       if (classification === "misspelled" || classification === "unknown") {
         var seen = new Set();
         if (regionTo) {
           seen.add(spellingKey(regionTo));
           offeredList.push(regionTo);
           fixBtns.push(button(regionTo, "mcphee-panel-suggestion", function () {
-            self._emitTelemetry({
-              kind: "panel_fix_accepted",
-              before_word: value,
-              after_word: regionTo,
-              offered: offeredList.slice(),
-              chosen_rank: 0,
-            });
-            applyRegionFixes(value, regionTo);
+            if (applyRegionFixes(value, regionTo)) {
+              self._emitTelemetry({
+                kind: "panel_fix_accepted",
+                before_word: value,
+                after_word: regionTo,
+                offered: offeredList.slice(),
+                chosen_rank: 0,
+              });
+            }
           }));
         }
         var preferred = self.pickCorrection(value, analyzeOpts);
@@ -4359,28 +4500,33 @@ var McPhee = (function () {
           var rank = offeredList.length;
           offeredList.push(s);
           fixBtns.push(button(s, "mcphee-panel-suggestion", function () {
-            self._emitTelemetry({
-              kind: "panel_fix_accepted",
-              before_word: value,
-              after_word: s,
-              offered: offeredList.slice(),
-              chosen_rank: rank,
-            });
-            replaceAllOccurrences(value, s);
+            var applied = isScoped
+              ? replaceGroupOccurrences(value, classification, regionTo, ctxKey, s)
+              : replaceAllOccurrences(value, s);
+            if (applied) {
+              self._emitTelemetry({
+                kind: "panel_fix_accepted",
+                before_word: value,
+                after_word: s,
+                offered: offeredList.slice(),
+                chosen_rank: rank,
+              });
+            }
           }));
         });
       }
       if (!fixBtns.length && value.length > 1 && value === value.toUpperCase()) {
         var normal = value.charAt(0) + value.slice(1).toLowerCase();
         fixBtns.push(button(normal, "mcphee-panel-suggestion", function () {
-          self._emitTelemetry({
-            kind: "panel_fix_accepted",
-            before_word: value,
-            after_word: normal,
-            offered: [normal],
-            chosen_rank: 0,
-          });
-          replaceAllOccurrences(value, normal);
+          if (replaceAllOccurrences(value, normal)) {
+            self._emitTelemetry({
+              kind: "panel_fix_accepted",
+              before_word: value,
+              after_word: normal,
+              offered: [normal],
+              chosen_rank: 0,
+            });
+          }
         }));
       }
       if (fixBtns.length) {
@@ -4393,8 +4539,10 @@ var McPhee = (function () {
         self.addCustomWord(value);
         afterAction();
       });
+      var targetStart = spans && spans.length ? spans[0][0] : -1;
       var sel = selectButton(function (i) {
-        return i.kind === "word" && i.value === value;
+        if (i.kind !== "word" || i.value !== value) return false;
+        return !isScoped || targetStart < 0 || i.start === targetStart;
       });
       return panelRow(main, ignoreButton(value), dict, sel);
     }
@@ -4404,14 +4552,15 @@ var McPhee = (function () {
       label.className = "mcphee-panel-word mcphee-panel-word-culture";
       label.textContent = count > 1 ? value + " \u00d7" + count : value;
       var fix = button(expected, "mcphee-panel-suggestion", function () {
-        self._emitTelemetry({
-          kind: "panel_fix_accepted",
-          before_word: value,
-          after_word: expected,
-          offered: [expected],
-          chosen_rank: 0,
-        });
-        replaceAllOccurrences(value, expected);
+        if (replaceAllOccurrences(value, expected)) {
+          self._emitTelemetry({
+            kind: "panel_fix_accepted",
+            before_word: value,
+            after_word: expected,
+            offered: [expected],
+            chosen_rank: 0,
+          });
+        }
       });
       var fixes = document.createElement("span");
       fixes.className = "mcphee-panel-fixes";
@@ -4797,9 +4946,16 @@ var McPhee = (function () {
       var head = document.createElement("div");
       head.className = "mcphee-origins-head";
       head.appendChild(textSpan("origins", "mcphee-origins-title"));
-      var summary = report.germanicPercent === null
-        ? "no words"
-        : report.germanicPercent + "% Germanic (" + report.knownWords + " words)";
+      var summary;
+      if (report.germanicPercent === null) {
+        summary = report.totalWords > 0
+          ? ("0/" + report.totalWords + " known")
+          : "no words";
+      } else if (report.unknownWords > 0) {
+        summary = report.germanicPercent + "% Germanic (" + report.knownWords + "/" + report.totalWords + " known)";
+      } else {
+        summary = report.germanicPercent + "% Germanic (" + report.knownWords + " words)";
+      }
       head.appendChild(textSpan(summary, "mcphee-origins-summary"));
 
       var overlayBtn = button(overlayOn ? "overlay on" : "show overlay", "mcphee-origins-toggle", function () {
@@ -4852,7 +5008,7 @@ var McPhee = (function () {
       if ((showOriginDetails || overlayOn) && report.suggestions.length) {
         var list = document.createElement("div");
         list.className = "mcphee-origin-list";
-        report.suggestions.slice(0, 30).forEach(function (item) {
+        report.suggestions.forEach(function (item) {
           var row = document.createElement("div");
           row.className = "mcphee-origin-row";
           var wordEl = textSpan(
@@ -4962,7 +5118,10 @@ var McPhee = (function () {
       var doubleSpaceSpans = [];
       issues.forEach(function (issue) {
         if (issue.kind === "word") {
-          var key = issue.value + "\u0000" + issue.classification;
+          var regKey = issue.regionFix ? issue.regionFix.to : "";
+          var ctxKey = issue.contextFix ? issue.contextFix.to
+            : (issue.contextSuggestions && issue.contextSuggestions.length ? issue.contextSuggestions[0] : "");
+          var key = issue.value + "\u0000" + issue.classification + "\u0000" + regKey + "\u0000" + ctxKey;
           var group = wordGroups.get(key);
           if (group) {
             group.count++;
@@ -4971,6 +5130,9 @@ var McPhee = (function () {
             if (!group.contextSuggestions && issue.contextSuggestions) group.contextSuggestions = issue.contextSuggestions;
           } else {
             wordGroups.set(key, {
+              value: issue.value,
+              classification: issue.classification,
+              ctxKey: ctxKey,
               count: 1, start: issue.start, spans: [[issue.start, issue.end]],
               regionTo: issue.regionFix ? issue.regionFix.to : null,
               contextSuggestions: issue.contextSuggestions || null,
@@ -5008,14 +5170,13 @@ var McPhee = (function () {
       }, self.sectionRank(analyzeOpts));
       var rows = [];
 
-      wordGroups.forEach(function (group, key) {
-        var parts = key.split("\u0000");
+      wordGroups.forEach(function (group) {
         rows.push({
-          rank: SECTION_RANK[parts[1]],
-          category: parts[1] === "misspelled" ? "spelling" : "names",
+          rank: SECTION_RANK[group.classification],
+          category: group.classification === "misspelled" ? "spelling" : "names",
           start: group.start,
           spans: group.spans,
-          el: wordRow(parts[0], parts[1], group.count, group.regionTo, group.contextSuggestions),
+          el: wordRow(group.value, group.classification, group.count, group.regionTo, group.contextSuggestions, group.ctxKey, group.spans),
         });
       });
 
@@ -5476,7 +5637,7 @@ var McPhee = (function () {
   Checker.prototype.guardForm = function (form, options) {
     var self = this;
     options = options || {};
-    var fields = options.fields || Array.prototype.slice.call(form.querySelectorAll("textarea"));
+    var explicitFields = options.fields || null;
     var blockOn = options.blockOn || ["misspelled"];
     var analyzeOpts = {
       profile: options.profile,
@@ -5484,10 +5645,17 @@ var McPhee = (function () {
       checkers: options.checkers,
     };
 
+    function currentFields() {
+      return explicitFields || Array.prototype.slice.call(form.querySelectorAll("textarea"));
+    }
+
     function blockedFields() {
       var blocked = [];
       var guardOpts = Object.assign({}, analyzeOpts, { includeFixes: false });
-      fields.forEach(function (field) {
+      currentFields().forEach(function (field) {
+        if (!field || (field.tagName === "INPUT" && (field.type || "").toLowerCase() === "password")) {
+          return;
+        }
         var issues = self.analyze(field.value, guardOpts).filter(function (issue) {
           return issueMatches(issue, blockOn);
         });
@@ -5497,7 +5665,15 @@ var McPhee = (function () {
     }
 
     function onSubmit(event) {
-      var blocked = blockedFields();
+      var blocked;
+      try {
+        blocked = blockedFields();
+      } catch (err) {
+        // Fail closed when analysis throws during guarded submission.
+        event.preventDefault();
+        if (typeof options.onError === "function") options.onError(err);
+        return;
+      }
       if (!blocked.length) return;
       event.preventDefault();
       if (options.onBlock) {
@@ -5510,22 +5686,46 @@ var McPhee = (function () {
     form.addEventListener("submit", onSubmit, true);
 
     var watchTimer = null;
-    var submitButtons = [];
+    var ownedButtons = new Map();
     var updateButtons = null;
+    function restoreOwnedButton(btn, state) {
+      if (state.setDisabled) btn.disabled = false;
+      if (state.prevTitle === null) btn.removeAttribute("title");
+      else btn.title = state.prevTitle;
+    }
     if (options.watch) {
-      submitButtons = Array.prototype.slice.call(
-        form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]'));
       updateButtons = function () {
+        var submitButtons = Array.prototype.slice.call(
+          form.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]'));
         var count = 0;
-        blockedFields().forEach(function (b) { count += b.issues.length; });
+        var failed = false;
+        try {
+          blockedFields().forEach(function (b) { count += b.issues.length; });
+        } catch (err) {
+          failed = true;
+        }
+        var shouldBlock = failed || count > 0;
         submitButtons.forEach(function (btn) {
-          btn.disabled = count > 0;
-          btn.title = count > 0
-            ? count + " spelling issue" + (count === 1 ? "" : "s") + " \u2014 fix or add to dictionary"
-            : "";
+          var owned = ownedButtons.get(btn);
+          if (shouldBlock) {
+            if (!owned) {
+              owned = {
+                setDisabled: !btn.disabled,
+                prevTitle: btn.hasAttribute("title") ? btn.title : null,
+              };
+              ownedButtons.set(btn, owned);
+            }
+            if (owned.setDisabled) btn.disabled = true;
+            btn.title = failed
+              ? "Spelling checker unavailable — submission blocked"
+              : count + " spelling issue" + (count === 1 ? "" : "s") + " \u2014 fix or add to dictionary";
+          } else if (owned) {
+            restoreOwnedButton(btn, owned);
+            ownedButtons.delete(btn);
+          }
         });
       };
-      fields.forEach(function (f) { f.addEventListener("input", updateButtons); });
+      form.addEventListener("input", updateButtons, true);
       watchTimer = setInterval(updateButtons, 1000);
       updateButtons();
     }
@@ -5535,10 +5735,13 @@ var McPhee = (function () {
       detach: function () {
         form.removeEventListener("submit", onSubmit, true);
         if (updateButtons) {
-          fields.forEach(function (f) { f.removeEventListener("input", updateButtons); });
+          form.removeEventListener("input", updateButtons, true);
         }
         if (watchTimer) clearInterval(watchTimer);
-        submitButtons.forEach(function (btn) { btn.disabled = false; btn.title = ""; });
+        ownedButtons.forEach(function (state, btn) {
+          restoreOwnedButton(btn, state);
+        });
+        ownedButtons.clear();
       },
     };
   };
@@ -5591,30 +5794,42 @@ var McPhee = (function () {
     if (typeof self.contextualSynonyms !== "function") {
       return Promise.reject(new Error("Contextual AI synonyms are not configured."));
     }
-    return Promise.resolve(self.contextualSynonyms({
-      word: params.word,
-      sentence: params.sentence || "",
-      slot: params.slot || "base",
-      slotLabel: params.slotLabel || "",
-      origin: params.origin || null,
-    })).then(function (raw) {
+    // Always ensure the thesaurus is loaded before normalizing contextual synonyms in Rust.
+    var ensureThesaurus = self.thesaurus ? Promise.resolve(self.thesaurus) : self.loadThesaurus();
+    return Promise.all([
+      ensureThesaurus,
+      Promise.resolve(self.contextualSynonyms({
+        word: params.word,
+        sentence: params.sentence || "",
+        slot: params.slot || "base",
+        slotLabel: params.slotLabel || "",
+        origin: params.origin || null,
+      })),
+    ]).then(function (pair) {
+      var raw = pair[1];
       var groups;
       var model = "";
+      if (raw && typeof raw === "object" && typeof raw.content === "string") {
+        if (typeof raw.model === "string") model = raw.model;
+        raw = raw.content;
+      }
       if (typeof raw === "string") {
-        groups = _wasmDispatch(self._handle, "normalizeContextualSynonyms", {
+        groups = self._dispatch("normalizeContextualSynonyms", {
           word: params.word,
           rawText: raw,
         });
         if (!groups) {
           throw new Error("Model returned non-JSON contextual synonyms.");
         }
-        try {
-          var parsedStr = JSON.parse(raw);
-          if (parsedStr && typeof parsedStr.model === "string") model = parsedStr.model;
-        } catch (e) { /* optional model field */ }
+        if (!model) {
+          try {
+            var parsedStr = JSON.parse(raw);
+            if (parsedStr && typeof parsedStr.model === "string") model = parsedStr.model;
+          } catch (e) { /* optional model field */ }
+        }
       } else if (raw && typeof raw === "object") {
         if (typeof raw.model === "string") model = raw.model;
-        groups = _wasmDispatch(self._handle, "normalizeContextualSynonyms", {
+        groups = self._dispatch("normalizeContextualSynonyms", {
           word: params.word,
           payload: raw,
         });
@@ -5820,7 +6035,8 @@ var McPhee = (function () {
     }
 
     var loadedResult = null;
-    aiBtn.addEventListener("click", function () {
+    aiBtn.addEventListener("click", function (ev) {
+      if (ev && ev.isTrusted === false) return;
       if (typeof self.contextualSynonyms !== "function") return;
       aiBtn.disabled = true;
       aiSection.style.display = "";

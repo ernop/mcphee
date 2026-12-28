@@ -4,7 +4,9 @@
 //   node scripts/build.js          rebuild mcphee.js
 //   node scripts/build.js --check  exit 1 if mcphee.js does not match spec/ + src/
 "use strict";
+const crypto = require("crypto");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 
 const root = path.join(__dirname, "..");
@@ -13,6 +15,7 @@ const specPath = path.join(root, "spec", "rules.json");
 const vocabPath = path.join(root, "spec", "vocabulary.json");
 const pkgPath = path.join(root, "package.json");
 const outPath = path.join(root, "mcphee.js");
+const wasmPath = path.join(root, "mcphee_core.wasm");
 
 const header = [
   "// personalized-spelling (internal: McPhee) — drop-in, dictionary-based spell",
@@ -79,6 +82,74 @@ function buildOutput() {
   return header + parts.join("\n\n") + "\n" + footer;
 }
 
+function collectRsFiles(dir, out) {
+  if (!fs.existsSync(dir)) return;
+  const entries = fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  for (const ent of entries) {
+    const full = path.join(dir, ent.name);
+    if (ent.isDirectory()) {
+      collectRsFiles(full, out);
+    } else if (ent.isFile() && ent.name.endsWith(".rs")) {
+      out.push(path.relative(root, full).split(path.sep).join("/"));
+    }
+  }
+}
+
+function computeWasmSourceSha256() {
+  const rels = [
+    "Cargo.toml",
+    "Cargo.lock",
+    "core/Cargo.toml",
+    "wasm/Cargo.toml",
+    "wasm/build.rs",
+    "spec/rules.json",
+    "spec/vocabulary.json",
+  ];
+  collectRsFiles(path.join(root, "core", "src"), rels);
+  collectRsFiles(path.join(root, "wasm", "src"), rels);
+  const uniqueSorted = Array.from(new Set(rels)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const hash = crypto.createHash("sha256");
+  const nul = Buffer.from([0]);
+  for (const rel of uniqueSorted) {
+    const full = path.join(root, rel);
+    hash.update(Buffer.from(rel, "utf8"));
+    hash.update(nul);
+    hash.update(fs.readFileSync(full));
+    hash.update(nul);
+  }
+  return hash.digest("hex");
+}
+
+function verifyWasmFreshness() {
+  if (!fs.existsSync(wasmPath)) {
+    console.error("FAIL  mcphee_core.wasm is missing. Run `sh scripts/build-wasm.sh`.");
+    return false;
+  }
+  const st = fs.statSync(wasmPath);
+  if ((st.mode & 0o111) !== 0) {
+    console.error("FAIL  mcphee_core.wasm has executable mode bits (" + (st.mode & 0o777).toString(8) + "); expected 0644.");
+    return false;
+  }
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const expectedDigest = computeWasmSourceSha256();
+  const marker = Buffer.from("MCPHEE_WASM_SHA256=" + expectedDigest, "ascii");
+  if (!wasmBytes.includes(marker)) {
+    console.error("FAIL  mcphee_core.wasm is stale (expected MCPHEE_WASM_SHA256=" + expectedDigest + "). Run `sh scripts/build-wasm.sh`.");
+    return false;
+  }
+  const homeDir = os.homedir();
+  if (homeDir && homeDir.length > 1 && wasmBytes.includes(Buffer.from(homeDir, "utf8"))) {
+    console.error("FAIL  mcphee_core.wasm contains local home path (" + homeDir + "). Rebuild via `sh scripts/build-wasm.sh`.");
+    return false;
+  }
+  console.log("ok    mcphee_core.wasm matches Rust + spec sources (" + expectedDigest.slice(0, 12) + ", mode 0644, no host paths)");
+  return true;
+}
+
+if (process.argv.includes("--check-wasm")) {
+  process.exit(verifyWasmFreshness() ? 0 : 1);
+}
+
 const built = buildOutput();
 if (process.argv.includes("--check")) {
   const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, "utf8").replace(/\r\n/g, "\n") : "";
@@ -87,6 +158,9 @@ if (process.argv.includes("--check")) {
     process.exit(1);
   }
   console.log("ok    mcphee.js matches spec/rules.json and src/");
+  if (!verifyWasmFreshness()) {
+    process.exit(1);
+  }
   process.exit(0);
 }
 

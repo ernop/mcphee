@@ -179,7 +179,17 @@
       backdrop.scrollLeft = textarea.scrollLeft;
     }
 
+    function isPasswordInput() {
+      return textarea.tagName === "INPUT" && (textarea.type || "").toLowerCase() === "password";
+    }
+
     function refresh(force) {
+      if (isPasswordInput()) {
+        backdrop.innerHTML = "";
+        backdrop.style.visibility = "hidden";
+        lastRendered = null;
+        return;
+      }
       if (!enabled) return;
       if (force === true || integrityFailed) {
         mirrorStyles();
@@ -247,6 +257,11 @@
     document.addEventListener("selectionchange", onSelectionChange);
 
     function caretRectForOffset(start, end) {
+      if (isPasswordInput()) {
+        backdrop.innerHTML = "";
+        backdrop.style.visibility = "hidden";
+        return null;
+      }
       if (enabled) {
         refresh();
       } else {
@@ -295,6 +310,11 @@
     if (enabled && !(opts && opts.deferInitialRefresh)) refresh();
 
     function scrollToOffset(offset) {
+      if (isPasswordInput()) {
+        backdrop.innerHTML = "";
+        backdrop.style.visibility = "hidden";
+        return;
+      }
       if (enabled) {
         refresh();
       } else {

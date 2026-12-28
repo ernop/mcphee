@@ -1,5 +1,5 @@
 use crate::spec::{McPheeSpec, OriginMeta};
-use crate::text::{correction_style, is_ascii_word, is_range_excluded, spelling_key, word_re};
+use crate::text::{correction_style, is_range_excluded, spelling_key, word_re};
 use crate::utf16::SpanMapper;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -180,7 +180,9 @@ pub fn build_origin_report(
         if is_range_excluded(excluded_bytes, start, end) {
             continue;
         }
-        if !is_ascii_word(token) {
+        if token.chars().any(|c| c.is_numeric() || c == '_')
+            || !token.chars().any(char::is_alphabetic)
+        {
             continue;
         }
         total_words += 1;

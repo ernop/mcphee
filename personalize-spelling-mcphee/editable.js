@@ -391,7 +391,8 @@
     }
 
     function refresh(force) {
-      if (!enabled || !el.isConnected) {
+      if (!enabled || !el.isConnected || !isEditableRoot(el)) {
+        clearLayer();
         hide();
         return;
       }

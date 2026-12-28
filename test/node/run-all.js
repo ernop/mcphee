@@ -18,6 +18,7 @@ const files = [
   "thesaurus.js",
   "parity.js",
   "style.js",
+  "wasm-hardening.js",
 ];
 let failed = 0;
 
