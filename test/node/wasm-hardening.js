@@ -146,6 +146,13 @@ async function main() {
   H.ok(astralIssues.some((i) => i.value === "teh"), "astral empty-match regex completes without hanging");
   H.eq(cMain.localFix("Visit https://example.com/teh now.").text, "Visit https://example.com/teh now.",
     "default core exclusions protect URLs in localFix");
+  H.eq(
+    cMain.localFix("```photo\nimage: 42\n\nteh `adn`\n```", {
+      exclude: () => [[0, 20], [24, 29], [30, 33]],
+    }).text,
+    "```photo\nimage: 42\n\nthe `adn`\n```",
+    "custom exclude replaces default core exclusions so prose inside custom fences is checked"
+  );
   H.eq(cMain.suggestionCache, undefined, "dead suggestionCache shim removed");
   H.eq(cMain.edit1Cache, undefined, "dead edit1Cache shim removed");
 

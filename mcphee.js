@@ -2539,7 +2539,7 @@ var McPhee = (function () {
     this.extraWords = new Set((options.extraWords || []).map(spellingKey));
     this._lastExtraSig = "";
     this.cultureWords = new Set((options.cultureWords || []).map(spellingKey));
-    this.exclude = options.exclude || null;
+    this.exclude = options.exclude !== undefined ? options.exclude : undefined;
 
     this.defaultProfile = options.profile && PROFILES[options.profile] ? options.profile : "standard";
     this.defaultRuleOverrides = options.rules || {};
@@ -3331,17 +3331,20 @@ var McPhee = (function () {
     if (typeof opts.force === "boolean") out.force = opts.force;
     if (Array.isArray(opts.originGroups)) out.originGroups = opts.originGroups;
     if (typeof text === "string") {
-      var hasExplicitNull = opts.exclude === null || (opts.exclude === undefined && this.exclude === null && opts.excludeMode === "none");
-      if (opts.exclude === null || opts.excludeMode === "none") {
+      var hasCustomExclude = opts.exclude !== undefined || this.exclude !== undefined;
+      var effectiveExclude = opts.exclude !== undefined ? opts.exclude : this.exclude;
+      if (effectiveExclude === null || opts.excludeMode === "none") {
         out.excludeMode = "none";
-      } else {
-        out.excludeMode = opts.excludeMode || "core";
+      } else if (hasCustomExclude) {
+        // Host-supplied exclude replaces default core exclusions unless caller explicitly asks for excludeMode: "core".
+        out.excludeMode = opts.excludeMode || "none";
         var customRanges = this.excludedRanges(text, opts);
         if (customRanges.length) {
           out.excludeRanges = customRanges;
         }
+      } else {
+        out.excludeMode = opts.excludeMode || "core";
       }
-      void hasExplicitNull;
     }
     return out;
   };
