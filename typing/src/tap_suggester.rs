@@ -266,7 +266,8 @@ impl TypedLetters {
         let has_open = open.iter().any(|&v| v);
         let has_chosen = chosen.iter().any(|&v| v);
         let is_spelled_out =
-            !has_open && (0..n).any(|i| chosen[i] && is_merged(chars[i]));
+            !has_open && has_chosen && (chosen.iter().all(|&v| v)
+                || (0..n).any(|i| chosen[i] && is_merged(chars[i])));
         Self {
             open,
             chosen,
@@ -275,6 +276,12 @@ impl TypedLetters {
             is_spelled_out,
             geometry,
         }
+    }
+
+    fn literal(&self, word: &str) -> bool {
+        self.is_spelled_out || (!self.has_open
+            && word.chars().filter(|c| c.is_alphabetic()).count() >= 2
+            && !word.chars().any(char::is_lowercase))
     }
 
     pub fn reads(&self, word: &str, typed: &str, from: usize) -> bool {
@@ -417,6 +424,7 @@ struct LayoutKeys {
     geometry: Arc<KeyGeometry>,
     masks: Vec<Vec<u32>>,
     spellings: Vec<Vec<String>>,
+    by_spelling: HashMap<String, Vec<usize>>,
 }
 
 impl LayoutKeys {
@@ -1385,8 +1393,15 @@ impl TapWordSuggester {
                         .collect()
                 })
                 .collect();
+            let mut by_spelling = HashMap::<String, Vec<usize>>::new();
+            for (words, keys) in self.by_length.iter().zip(&spellings) {
+                for (&idx, key) in words.iter().zip(keys) {
+                    by_spelling.entry(key.clone()).or_default().push(idx);
+                }
+            }
             Arc::new(LayoutKeys {
                 geometry: Arc::clone(geom),
+                by_spelling,
                 masks,
                 spellings,
             })
@@ -1399,6 +1414,7 @@ impl TapWordSuggester {
             Arc::new(LayoutKeys {
                 geometry: Arc::clone(geom),
                 masks: self.masks.clone(),
+                by_spelling: HashMap::new(),
                 spellings,
             })
         };
@@ -1813,7 +1829,7 @@ impl TapWordSuggester {
         let lower = letters_of(&touched);
         let typed = TypedLetters::of(&touched, &question.presses, Arc::clone(geom), question.letters_follow);
         let undecided = Self::is_undecided_inner(&lower, &typed);
-        self.is_certain(&touched, undecided, &question.forms, overlay)
+        typed.literal(&touched) || self.is_certain(&touched, undecided, &question.forms, overlay)
             || (!undecided && self.lexicon_filter.is_no_suggest(&lower))
             || (question.expands_shorthands
                 && question
@@ -2202,7 +2218,8 @@ impl TapWordSuggester {
         );
         let undecided = Self::is_undecided_inner(&lower, &typed);
 
-        if !was_read && question.expands_shorthands && !is_meant {
+        let literal = typed.literal(&raw_word);
+        if !was_read && question.expands_shorthands && !is_meant && !literal {
             if let Some(sh) = question
                 .forms
                 .auto_shorthand_for_exact(&raw_word, &question.profile, false)
@@ -2219,7 +2236,7 @@ impl TapWordSuggester {
 
         if let Some(exact_protected) = question.forms.exact_protected_display(on_screen) {
             if !is_plain_standard_token(exact_protected) {
-                let should_restore_case = !is_all_caps
+                let should_restore_case = !literal && !is_all_caps
                     && !is_meant
                     && exact_protected != on_screen
                     && exact_protected.chars().any(char::is_uppercase);
@@ -2240,7 +2257,7 @@ impl TapWordSuggester {
             if raw_word == "I" {
                 return certain(None);
             }
-            let is_written = question.may_change && question.profile != "casual" && !stays;
+            let is_written = question.may_change && question.profile != "casual" && !stays && !literal;
             return certain(Some(TapSuggestion::new(
                 "I".to_string(),
                 is_written,
@@ -2543,17 +2560,28 @@ impl TapWordSuggester {
 
         // 6. Missing spacebar & multi-word chains
         let mut unfinished_chains: Vec<(String, f32)> = Vec::new();
-        if !is_known_word && is_ascii_letters && (4..=20).contains(&lower.len()) {
-            self.add_space_splits(&raw_word, &lower, tap_points, tap_dist_sq, &ctx, &mut |d, k, s| {
-                push_cand(&mut cands_vec, &mut cands_idx, d, k, s, false, false, false);
+        // The fitted rule needs evidence of exact pairs, including a press for Space.
+        // Noisy merged readings are offered only after the decision.
+        let mut split_chips = Vec::new();
+        if !is_known_word && is_ascii_letters && lower.len() >= 4 {
+            let merged = cal.geometry.has_merged_keys;
+            self.add_space_splits(&raw_word, &lower, tap_points, tap_dist_sq, &ctx, &mut |d, k, s, exact_pair| {
+                if !merged || exact_pair {
+                    push_cand(&mut cands_vec, &mut cands_idx, d, k, s, false, false, false);
+                } else if include_row {
+                    split_chips.push((d, s));
+                }
             });
-            if lower.len() >= 6 {
+            if lower.len() >= 6 && (include_row || !merged) {
                 unfinished_chains = self.add_multi_word_chain_splits(
-                    &raw_word,
-                    &lower,
-                    tap_points,
-                    &ctx,
-                    &mut |d, k, s| push_cand(&mut cands_vec, &mut cands_idx, d, k, s, false, false, false),
+                    &raw_word, &lower, tap_points, &ctx,
+                    &mut |d, k, s| {
+                        if merged {
+                            split_chips.push((d, s));
+                        } else {
+                            push_cand(&mut cands_vec, &mut cands_idx, d, k, s, false, false, false);
+                        }
+                    },
                 );
             }
         }
@@ -2851,7 +2879,7 @@ impl TapWordSuggester {
                 }
             }
         }
-        let stands = stays
+        let stands = literal || stays
             || is_letter
             || (!was_read && self.is_certain(&raw_word, undecided, &question.forms, &overlay));
         let touched_as = if stays {
@@ -2911,7 +2939,7 @@ impl TapWordSuggester {
         };
 
         let on_screen_low = letters_of(on_screen);
-        let letters_as = if was_read && (stays || has_inner_cap || question.profile == "casual") {
+        let letters_as = if literal || (was_read && (stays || has_inner_cap || question.profile == "casual")) {
             on_screen.clone()
         } else {
             shown_as(&on_screen_low)
@@ -3250,7 +3278,7 @@ impl TapWordSuggester {
                     );
                 }
             }
-            for (phrase, sc) in unfinished_chains {
+            for (phrase, sc) in unfinished_chains.into_iter().chain(split_chips) {
                 push_cand(&mut cands_vec, &mut cands_idx, phrase, TapSuggestionKind::Split, sc, false, false, false);
             }
             if is_ascii_letters && (1..=20).contains(&lower.len()) {
@@ -4185,17 +4213,29 @@ impl TapWordSuggester {
         raw: &str,
         max_rank: i32,
         limit: usize,
-        geom: &KeyGeometry,
+        layout: &LayoutKeys,
     ) -> Vec<(usize, f32)> {
+        let geom = &layout.geometry;
         if raw.is_empty() || limit == 0 {
             return Vec::new();
         }
-        if raw == "a" || raw == "i" {
-            return self
-                .entry_by_lower
-                .get(raw)
-                .map(|&idx| vec![(idx, 0.0)])
-                .unwrap_or_default();
+        if raw.len() == 1 {
+            return ["a", "i"].into_iter()
+                .filter(|s| geom.same_key(s.as_bytes()[0], raw.as_bytes()[0]))
+                .filter_map(|s| self.entry_by_lower.get(s).map(|&idx| (idx, 0.0)))
+                .collect();
+        }
+        // A literal dictionary hit does not exhaust the words on these keys.
+        if geom.has_merged_keys {
+            let exact: Vec<_> = layout.by_spelling.get(&layout.spell(raw)).into_iter().flatten()
+                .map(|&idx| (idx, &self.entries[idx]))
+                .take_while(|(_, e)| e.rank <= max_rank || (raw.len() >= 3 && e.rank <= EXACT_SPLIT_MAX_RANK))
+                .filter(|(_, e)| !e.is_no_suggest && !e.exact_only)
+                .map(|(idx, _)| (idx, 0.0))
+                .collect();
+            if !exact.is_empty() {
+                return exact;
+            }
         }
         let contr = default_contractions();
         if let Some(&ci) = contr.by_letters.get(raw) {
@@ -4215,7 +4255,7 @@ impl TapWordSuggester {
                 return vec![(idx, 0.0)];
             }
         }
-        if raw.len() < 2 || raw.len() > 12 {
+        if raw.len() < 2 {
             return Vec::new();
         }
         let Some(bucket) = self.by_length.get(raw.len()) else {
@@ -4228,12 +4268,15 @@ impl TapWordSuggester {
             if cand.rank > max_rank {
                 break;
             }
+            if cand.is_no_suggest || cand.exact_only {
+                continue;
+            }
             let wb = cand.lower.as_bytes();
             let mut diffs = 0usize;
             let mut pos1 = 0usize;
             let mut pos2 = 0usize;
             for k in 0..wb.len() {
-                if wb[k] != rb[k] {
+                if !geom.same_key(wb[k], rb[k]) {
                     diffs += 1;
                     if diffs == 1 {
                         pos1 = k;
@@ -4250,7 +4293,7 @@ impl TapWordSuggester {
                     continue;
                 }
                 0.95 + 0.75 * kd
-            } else if diffs == 2 && pos2 == pos1 + 1 && rb[pos1] == wb[pos2] && rb[pos2] == wb[pos1]
+            } else if diffs == 2 && pos2 == pos1 + 1 && geom.same_key(rb[pos1], wb[pos2]) && geom.same_key(rb[pos2], wb[pos1])
             {
                 1.35
             } else {
@@ -4353,6 +4396,7 @@ impl TapWordSuggester {
         let len = lower.len();
         let lb = lower.as_bytes();
         let geom = &ctx.cal.geometry;
+        let layout = self.layout_keys_for(geom);
         let mut beam = vec![BeamState {
             pos: 0,
             words: Vec::new(),
@@ -4377,7 +4421,7 @@ impl TapWordSuggester {
                     let seg = &lower[pos..end_pos];
                     if end_pos == len {
                         if let Some((entry_idx, edit_cost)) =
-                            self.fuzzy_words(seg, 3_000, 1, geom).into_iter().next()
+                            self.fuzzy_words(seg, 3_000, 1, &layout).into_iter().next()
                         {
                             if !st.words.is_empty() {
                                 let next_fuzzy =
@@ -4420,15 +4464,7 @@ impl TapWordSuggester {
                     if step >= 3 {
                         continue;
                     }
-                    let matched = if seg_len == 1 {
-                        if seg == "a" || seg == "i" {
-                            self.entry_by_lower.get(seg).map(|&idx| (idx, 0.0))
-                        } else {
-                            None
-                        }
-                    } else {
-                        self.fuzzy_words(seg, 2_000, 1, geom).into_iter().next()
-                    };
+                    let matched = self.fuzzy_words(seg, 2_000, 1, &layout).into_iter().next();
                     let Some((entry_idx, edit_cost)) = matched else {
                         continue;
                     };
@@ -4508,10 +4544,11 @@ impl TapWordSuggester {
         ctx: &ScoreCtx<'_>,
         push: &mut P,
     ) where
-        P: FnMut(String, TapSuggestionKind, f32),
+        P: FnMut(String, TapSuggestionKind, f32, bool),
     {
         let lb = lower.as_bytes();
         let geom = &ctx.cal.geometry;
+        let layout = self.layout_keys_for(geom);
         let split_spatial_cost = |left_low: &str, right_low: &str, right_start: usize| -> f32 {
             let Some(dsq) = tap_dist_sq else {
                 return 0.0;
@@ -4535,11 +4572,11 @@ impl TapWordSuggester {
         };
 
         for i in 1..lower.len() {
-            let left_matches = self.fuzzy_words(&lower[..i], 3_500, 2, geom);
+            let left_matches = self.fuzzy_words(&lower[..i], 3_500, 2, &layout);
             if left_matches.is_empty() {
                 continue;
             }
-            let right_matches = self.fuzzy_words(&lower[i..], 3_500, 3, geom);
+            let right_matches = self.fuzzy_words(&lower[i..], 3_500, 3, &layout);
             if right_matches.is_empty() {
                 continue;
             }
@@ -4590,6 +4627,7 @@ impl TapWordSuggester {
                         style_candidate(raw_word, &phrase),
                         TapSuggestionKind::Split,
                         touch + ungram_fuzzy + rare_ungram + pair_cost,
+                        !has_fuzzy,
                     );
                 }
             }
@@ -4600,11 +4638,11 @@ impl TapWordSuggester {
             if !geom.is_space_neighbor(mid) {
                 continue;
             }
-            let left_matches = self.fuzzy_words(&lower[..i], 3_000, 2, geom);
+            let left_matches = self.fuzzy_words(&lower[..i], 3_000, 2, &layout);
             if left_matches.is_empty() {
                 continue;
             }
-            let right_matches = self.fuzzy_words(&lower[i + 1..], 3_000, 3, geom);
+            let right_matches = self.fuzzy_words(&lower[i + 1..], 3_000, 3, &layout);
             if right_matches.is_empty() {
                 continue;
             }
@@ -4651,6 +4689,7 @@ impl TapWordSuggester {
                         style_candidate(raw_word, &phrase),
                         TapSuggestionKind::Split,
                         touch + ungram_fuzzy + ungram_neighbor + rare_ungram + pair_cost,
+                        !has_fuzzy,
                     );
                 }
             }
@@ -5465,6 +5504,63 @@ mod tests {
         assert_eq!(slice.word, "world");
         assert_eq!(slice.chars_before_cursor, 3);
         assert_eq!(slice.chars_after_cursor, 2);
+    }
+
+    #[test]
+    fn merged_split_matches_and_literal_locks() {
+        let s = TapWordSuggester::from_assets(
+            "the\nthat\ngame\nplayer\npray\nplay\nhello\nworld\n",
+            "", LexiconFilter::Unfiltered, MeantWordRule::parse(SAMPLE_RULE_JSON).unwrap(),
+            "", "", "u you never\n",
+        ).unwrap();
+        let groups = ["qwer", "t", "yuh", "okp", "aczx", "s", "dfb", "ijgv", "n", "ml"];
+        let mut g = KeyGeometry::qwerty_classic();
+        g.has_merged_keys = true;
+        for group in groups {
+            for c in group.bytes() {
+                let i = (c - b'a') as usize;
+                g.key_of[i] = group.as_bytes()[0] - b'a';
+                g.merged_groups[i] = group.into();
+                g.tap_letters[i] = group.as_bytes()[0];
+            }
+        }
+        let layout = s.layout_keys_for(&Arc::new(g.clone()));
+        let matches = |raw| s.fuzzy_words(raw, 3500, 1, &layout).into_iter()
+            .map(|(i, cost)| (s.entries[i].lower.as_str(), cost)).collect::<Vec<_>>();
+        assert!(matches("iamq").contains(&("game", 0.0)));
+        assert!(matches("omayqq").contains(&("player", 0.0)));
+        assert!(matches("iamaq").iter().all(|(_, cost)| *cost != 0.0));
+        assert!(matches("imaq").contains(&("game", 1.35)));
+        let mut q = WordQuestion {
+            word: "teh".into(), previous: String::new(), is_letter_here: false,
+            presses: "teh".chars().map(|ch| TapPress {
+                chosen: true, typed: true, ..TapPress::simple(ch, None)
+            }).collect(),
+            may_change: true, letters_follow: false, kept: false,
+            automatic_capitals: false, expands_shorthands: true,
+            profile: "standard".into(), forms: Arc::new(PersonalFormIndex::default()),
+        };
+        for merged in [false, true] {
+            if merged { s.update_layout_geometry(Arc::new(g.clone()), None); }
+            let d = s.decide(&q, &HashSet::new(), ROW_WORDS, true, true);
+            assert!(d.verdict.is_none() && !d.candidates.iter().any(|c| c.auto_commit));
+        }
+        q.word = "TEH".into();
+        q.presses = q.word.chars().map(|ch| TapPress { typed: true, ..TapPress::simple(ch, None) }).collect();
+        s.update_layout_geometry(Arc::new(KeyGeometry::qwerty_classic()), None);
+        let caps = s.decide(&q, &HashSet::new(), ROW_WORDS, true, false);
+        assert!(caps.verdict.is_none() && !caps.candidates.iter().any(|c| c.auto_commit));
+        s.update_layout_geometry(Arc::new(g), None);
+        q.word = "iamqomayqq".into();
+        q.presses.clear();
+        let d = s.decide(&q, &HashSet::new(), ROW_WORDS, true, false);
+        let boundary = s.decide(&q, &HashSet::new(), ROW_WORDS, false, false);
+        assert_eq!(d.candidates, boundary.candidates);
+        assert_eq!(d.verdict, boundary.verdict);
+        assert!(d.row.unwrap().iter().any(|c| c.word == "game player"));
+        q.may_change = false;
+        let manual = s.decide(&q, &HashSet::new(), ROW_WORDS, true, false);
+        assert!(manual.row.unwrap().iter().any(|c| c.word == "game player" && !c.auto_commit));
     }
 
     #[test]

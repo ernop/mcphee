@@ -399,13 +399,13 @@ fn make_press(ch: char, at: Option<SwipePoint>, chosen: bool, whole: bool) -> Ta
         ch,
         point: at,
         is_space: false,
-        key: Some(ch),
+        key: ch,
         was_read: false,
         chosen,
         whole,
         again: false,
         is_only_letter: false,
-        typed: Some(chosen || at.is_some()),
+        typed: chosen || at.is_some(),
     }
 }
 

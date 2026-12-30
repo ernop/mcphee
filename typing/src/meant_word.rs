@@ -14,27 +14,18 @@ pub const EVIDENCE_COUNT: usize = 17;
 
 /// Mirror of `TapStreamBuffer.Entry` for pure-Rust `PressReading`, `LiveReading`, and `TapWordSuggester`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TapPress {
     pub ch: char,
-    #[serde(default)]
     pub point: Option<SwipePoint>,
-    #[serde(default)]
     pub is_space: bool,
-    #[serde(default)]
-    pub key: Option<char>,
-    #[serde(default)]
+    pub key: char,
     pub was_read: bool,
-    #[serde(default)]
     pub chosen: bool,
-    #[serde(default)]
     pub whole: bool,
-    #[serde(default)]
     pub again: bool,
-    #[serde(default)]
     pub is_only_letter: bool,
-    #[serde(default)]
-    pub typed: Option<bool>,
+    pub typed: bool,
 }
 
 impl TapPress {
@@ -43,24 +34,24 @@ impl TapPress {
             ch,
             point,
             is_space: ch == ' ',
-            key: Some(ch),
+            key: ch,
             was_read: false,
             chosen: false,
             whole: false,
             again: false,
             is_only_letter: false,
-            typed: Some(point.is_some()),
+            typed: point.is_some(),
         }
     }
 
     #[inline]
     pub fn key_char(&self) -> char {
-        self.key.unwrap_or(self.ch)
+        self.key
     }
 
     #[inline]
     pub fn is_typed(&self) -> bool {
-        self.typed.unwrap_or(self.chosen || self.point.is_some())
+        self.typed
     }
 
     #[inline]
