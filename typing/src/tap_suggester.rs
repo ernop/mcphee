@@ -105,6 +105,15 @@ pub struct RuleVerdict {
     pub chance: f32,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContinuationAdvice {
+    pub exact_longer_count: u32,
+    pub exact_keys: u32,
+    pub possible_keys: u32,
+    pub all_letter_keys: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WordDecisionOutput {
@@ -114,6 +123,8 @@ pub struct WordDecisionOutput {
     pub row: Option<Vec<TapSuggestion>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub readings: Option<Vec<WordReading>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continuation: Option<ContinuationAdvice>,
 }
 
 #[derive(Debug, Clone)]
@@ -127,6 +138,7 @@ pub struct WordQuestion {
     pub kept: bool,
     pub automatic_capitals: bool,
     pub expands_shorthands: bool,
+    pub literal: bool,
     pub profile: String,
     pub forms: Arc<PersonalFormIndex>,
 }
@@ -420,11 +432,424 @@ struct ScoredCand {
     tier: i32,
 }
 
+struct PrefixTrieNode {
+    edge_start: u32,
+    edge_len: u8,
+    term_start: u32,
+    term_len: u16,
+    child_mask: u32,
+    longer_count: u32,
+    best_longer: [u32; 3],
+}
+
+/// Compact immutable physical-key prefix trie built once per layout geometry.
+/// Shared by prefix-continuation cues and variable-length / unfinished-tail split search.
+struct KeyPrefixTrie {
+    nodes: Vec<PrefixTrieNode>,
+    edges: Vec<(u8, u32)>,
+    terms: Vec<u32>,
+    all_letter_keys: u32,
+}
+
+impl KeyPrefixTrie {
+    fn build(entries: &[LexEntry], geom: &KeyGeometry) -> Self {
+        let mut all_letter_keys = 0u32;
+        for b in b'a'..=b'z' {
+            all_letter_keys |= 1u32 << geom.key_index_of(b);
+        }
+        struct BuildNode {
+            children: Vec<(u8, usize)>,
+            terms: Vec<u32>,
+        }
+        let mut bnodes = vec![BuildNode {
+            children: Vec::new(),
+            terms: Vec::new(),
+        }];
+        for (idx, entry) in entries.iter().enumerate() {
+            if entry.is_no_suggest || entry.exact_only || entry.lower.is_empty() {
+                continue;
+            }
+            if !entry.lower.bytes().all(|b| b.is_ascii_lowercase()) {
+                continue;
+            }
+            let mut cur = 0usize;
+            for b in entry.lower.bytes() {
+                let k = geom.key_index_of(b) as u8;
+                let next = match bnodes[cur].children.iter().find(|&&(ck, _)| ck == k) {
+                    Some(&(_, child)) => child,
+                    None => {
+                        let nid = bnodes.len();
+                        bnodes.push(BuildNode {
+                            children: Vec::new(),
+                            terms: Vec::new(),
+                        });
+                        bnodes[cur].children.push((k, nid));
+                        nid
+                    }
+                };
+                cur = next;
+            }
+            bnodes[cur].terms.push(idx as u32);
+        }
+
+        // Flatten into contiguous edge and terminal tables.
+        let n = bnodes.len();
+        let mut nodes = Vec::with_capacity(n);
+        let mut edges = Vec::new();
+        let mut terms = Vec::new();
+        for mut bn in bnodes {
+            bn.children.sort_unstable_by_key(|&(k, _)| k);
+            bn.terms.sort_unstable_by_key(|&idx| entries[idx as usize].rank);
+            let edge_start = edges.len() as u32;
+            let edge_len = bn.children.len() as u8;
+            let mut child_mask = 0u32;
+            for (k, child) in bn.children {
+                child_mask |= 1u32 << k;
+                edges.push((k, child as u32));
+            }
+            let term_start = terms.len() as u32;
+            let term_len = bn.terms.len().min(u16::MAX as usize) as u16;
+            terms.extend_from_slice(&bn.terms[..term_len as usize]);
+            nodes.push(PrefixTrieNode {
+                edge_start,
+                edge_len,
+                term_start,
+                term_len,
+                child_mask,
+                longer_count: 0,
+                best_longer: [u32::MAX; 3],
+            });
+        }
+
+        // Bottom-up pass: child indices are strictly greater than parent indices, so reverse order is post-order.
+        let merge_best = |dst: &mut [u32; 3], cand: u32, entries: &[LexEntry]| {
+            if cand == u32::MAX || dst.contains(&cand) {
+                return;
+            }
+            let crank = entries[cand as usize].rank;
+            for slot in 0..3 {
+                if dst[slot] == u32::MAX || crank < entries[dst[slot] as usize].rank {
+                    for shift in (slot + 1..3).rev() {
+                        dst[shift] = dst[shift - 1];
+                    }
+                    dst[slot] = cand;
+                    return;
+                }
+            }
+        };
+        for u in (0..n).rev() {
+            let es = nodes[u].edge_start as usize;
+            let el = nodes[u].edge_len as usize;
+            let mut lc = 0u32;
+            let mut best = [u32::MAX; 3];
+            for &(_, ch_u32) in &edges[es..es + el] {
+                let c = ch_u32 as usize;
+                let c_terms = nodes[c].term_len as u32;
+                lc = lc.saturating_add(c_terms).saturating_add(nodes[c].longer_count);
+                let ts = nodes[c].term_start as usize;
+                let tl = (nodes[c].term_len as usize).min(3);
+                for &ti in &terms[ts..ts + tl] {
+                    merge_best(&mut best, ti, entries);
+                }
+                let c_best = nodes[c].best_longer;
+                for &bi in &c_best {
+                    merge_best(&mut best, bi, entries);
+                }
+            }
+            nodes[u].longer_count = lc;
+            nodes[u].best_longer = best;
+        }
+
+        Self {
+            nodes,
+            edges,
+            terms,
+            all_letter_keys,
+        }
+    }
+
+    #[inline]
+    fn child(&self, node: u32, key: u8) -> Option<u32> {
+        let nd = &self.nodes[node as usize];
+        let slice = &self.edges[nd.edge_start as usize..nd.edge_start as usize + nd.edge_len as usize];
+        slice.iter().find(|&&(k, _)| k == key).map(|&(_, ch)| ch)
+    }
+
+    #[inline]
+    fn node_edges(&self, node: u32) -> &[(u8, u32)] {
+        let nd = &self.nodes[node as usize];
+        &self.edges[nd.edge_start as usize..nd.edge_start as usize + nd.edge_len as usize]
+    }
+
+    #[inline]
+    fn node_terms(&self, node: u32) -> &[u32] {
+        let nd = &self.nodes[node as usize];
+        &self.terms[nd.term_start as usize..nd.term_start as usize + nd.term_len as usize]
+    }
+
+    fn walk_keys(&self, keys: &[u8]) -> Option<u32> {
+        let mut cur = 0u32;
+        for &k in keys {
+            cur = self.child(cur, k)?;
+        }
+        Some(cur)
+    }
+
+    /// Collects strictly-longer terminals beneath [node] matching [filter], stopping once `out.len() >= cap`.
+    fn collect_longer_terms<F>(
+        &self,
+        node: u32,
+        entries: &[LexEntry],
+        cap: usize,
+        out: &mut Vec<(u32, u8)>,
+        filter: &F,
+    ) where
+        F: Fn(&LexEntry) -> bool,
+    {
+        for &(first_next_key, ch) in self.node_edges(node) {
+            let mut stack = vec![ch];
+            while let Some(u) = stack.pop() {
+                for &ti in self.node_terms(u) {
+                    if filter(&entries[ti as usize]) {
+                        out.push((ti, first_next_key));
+                        if out.len() >= cap {
+                            return;
+                        }
+                    }
+                }
+                for &(_, nxt) in self.node_edges(u) {
+                    stack.push(nxt);
+                }
+            }
+        }
+    }
+
+    /// Protects outgoing next-key bits reachable from [prefix_keys] within OSA edit distance <= 1
+    /// (substitution, adjacent transposition, 1 deletion, 1 insertion), honoring [chosen] positions.
+    fn protect_one_edit_next_keys(
+        &self,
+        prefix_keys: &[u8],
+        chosen: &[bool],
+        mask: &mut u32,
+    ) {
+        let n = prefix_keys.len();
+        let all = self.all_letter_keys;
+        // Stack state: (node, pos, edits_used)
+        let mut stack: Vec<(u32, usize, u8)> = Vec::with_capacity(64);
+        stack.push((0, 0, 0));
+        while let Some((u, pos, edits)) = stack.pop() {
+            if *mask == all {
+                return;
+            }
+            if pos == n {
+                let nd = &self.nodes[u as usize];
+                if nd.longer_count > 0 {
+                    *mask |= nd.child_mask;
+                }
+                // Trailing insertion (1 missed letter at end of prefix) -> 1 edit if none used yet
+                if edits == 0 {
+                    for &(_, ch) in self.node_edges(u) {
+                        let cnd = &self.nodes[ch as usize];
+                        if cnd.longer_count > 0 {
+                            *mask |= cnd.child_mask;
+                        }
+                    }
+                }
+                continue;
+            }
+            let k = prefix_keys[pos];
+            let is_chosen = chosen.get(pos).copied().unwrap_or(false);
+            // 1. Exact key match (0 edits)
+            if let Some(ch) = self.child(u, k) {
+                stack.push((ch, pos + 1, edits));
+            }
+            if edits > 0 {
+                continue;
+            }
+            // 2. Insertion (missed letter in typed prefix -> descend any child without advancing pos)
+            for &(_, ch) in self.node_edges(u) {
+                stack.push((ch, pos, 1));
+            }
+            if is_chosen {
+                continue;
+            }
+            // 3. Deletion (extra pressed key -> skip pos)
+            stack.push((u, pos + 1, 1));
+            // 4. Substitution (different key at pos)
+            for &(ek, ch) in self.node_edges(u) {
+                if ek != k {
+                    stack.push((ch, pos + 1, 1));
+                }
+            }
+            // 5. Adjacent transposition (swap pos and pos + 1)
+            if pos + 1 < n && !chosen.get(pos + 1).copied().unwrap_or(false) {
+                let k2 = prefix_keys[pos + 1];
+                if k2 != k {
+                    if let Some(c1) = self.child(u, k2) {
+                        if let Some(c2) = self.child(c1, k) {
+                            stack.push((c2, pos + 2, 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Finds variable-length (len - 1 or len + 1) terminals matching [slice] with OSA edit distance == 1
+    /// (1 deletion of an extra key or 1 insertion of a missed key), honoring [chosen] positions.
+    fn varlen_osa1_matches(
+        &self,
+        slice: &str,
+        chosen: &[bool],
+        entries: &[LexEntry],
+        geom: &KeyGeometry,
+        max_rank: i32,
+        limit: usize,
+    ) -> Vec<(usize, f32)> {
+        let sb = slice.as_bytes();
+        let m = sb.len();
+        if m < 4 || limit == 0 || !sb.iter().all(|b| b.is_ascii_lowercase()) {
+            return Vec::new();
+        }
+        let keys: Vec<u8> = sb.iter().map(|&b| geom.key_index_of(b) as u8).collect();
+        let mut out: Vec<(usize, f32, f32)> = Vec::with_capacity(limit + 1);
+        let mut push_hit = |entry_idx: usize, edit_cost: f32| {
+            let cand = &entries[entry_idx];
+            if cand.rank > max_rank || cand.is_no_suggest || cand.exact_only {
+                return;
+            }
+            if out.iter().any(|&(idx, _, _)| idx == entry_idx) {
+                return;
+            }
+            let sort_score =
+                edit_cost + (((cand.rank + 10) as f64).ln() / std::f64::consts::LN_2) as f32 * 0.28;
+            if out.len() < limit || sort_score < out.last().unwrap().2 {
+                let mut ins = out.len();
+                while ins > 0 && sort_score < out[ins - 1].2 {
+                    ins -= 1;
+                }
+                out.insert(ins, (entry_idx, edit_cost, sort_score));
+                if out.len() > limit {
+                    out.pop();
+                }
+            }
+        };
+
+        // Helper: verify chosen positions match exact char under deletion at `del_pos` or insertion at `ins_pos`.
+        let check_chosen_del = |wb: &[u8], del_pos: usize| -> bool {
+            for i in 0..m {
+                if !chosen.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
+                if i == del_pos {
+                    return false;
+                }
+                let wi = if i < del_pos { i } else { i - 1 };
+                if wb.get(wi).copied() != Some(sb[i]) {
+                    return false;
+                }
+            }
+            true
+        };
+        let check_chosen_ins = |wb: &[u8], ins_pos: usize| -> bool {
+            for i in 0..m {
+                if !chosen.get(i).copied().unwrap_or(false) {
+                    continue;
+                }
+                let wi = if i < ins_pos { i } else { i + 1 };
+                if wb.get(wi).copied() != Some(sb[i]) {
+                    return false;
+                }
+            }
+            true
+        };
+
+        // A. Deletion of 1 extra pressed key -> target length m - 1
+        let mut prefix_nodes = Vec::with_capacity(m + 1);
+        prefix_nodes.push(Some(0u32));
+        for &k in &keys {
+            let next = prefix_nodes.last().copied().flatten().and_then(|u| self.child(u, k));
+            prefix_nodes.push(next);
+        }
+        for del_pos in 0..m {
+            if chosen.get(del_pos).copied().unwrap_or(false) {
+                continue;
+            }
+            let Some(mut cur) = prefix_nodes[del_pos] else {
+                break;
+            };
+            let mut ok = true;
+            for &k in &keys[del_pos + 1..] {
+                match self.child(cur, k) {
+                    Some(nxt) => cur = nxt,
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if !ok {
+                continue;
+            }
+            let doubled = (del_pos > 0 && keys[del_pos] == keys[del_pos - 1])
+                || (del_pos + 1 < m && keys[del_pos] == keys[del_pos + 1]);
+            let cost = if doubled { 1.15 } else { 1.65 };
+            for &ti in self.node_terms(cur) {
+                let cand = &entries[ti as usize];
+                if cand.rank > max_rank {
+                    break;
+                }
+                if check_chosen_del(cand.lower.as_bytes(), del_pos) {
+                    push_hit(ti as usize, cost);
+                }
+            }
+        }
+
+        // B. Insertion of 1 missed key -> target length m + 1
+        for ins_pos in 0..=m {
+            let Some(base) = prefix_nodes[ins_pos] else {
+                break;
+            };
+            for &(ek, ch) in self.node_edges(base) {
+                let mut cur = ch;
+                let mut ok = true;
+                for &k in &keys[ins_pos..] {
+                    match self.child(cur, k) {
+                        Some(nxt) => cur = nxt,
+                        None => {
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if !ok {
+                    continue;
+                }
+                let doubled = (ins_pos > 0 && ek == keys[ins_pos - 1])
+                    || (ins_pos < m && ek == keys[ins_pos]);
+                let cost = if doubled { 1.10 } else { 1.55 };
+                for &ti in self.node_terms(cur) {
+                    let cand = &entries[ti as usize];
+                    if cand.rank > max_rank {
+                        break;
+                    }
+                    if check_chosen_ins(cand.lower.as_bytes(), ins_pos) {
+                        push_hit(ti as usize, cost);
+                    }
+                }
+            }
+        }
+
+        out.into_iter().map(|(i, c, _)| (i, c)).collect()
+    }
+}
+
 struct LayoutKeys {
     geometry: Arc<KeyGeometry>,
     masks: Vec<Vec<u32>>,
     spellings: Vec<Vec<String>>,
     by_spelling: HashMap<String, Vec<usize>>,
+    prefix_trie: KeyPrefixTrie,
 }
 
 impl LayoutKeys {
@@ -1399,11 +1824,13 @@ impl TapWordSuggester {
                     by_spelling.entry(key.clone()).or_default().push(idx);
                 }
             }
+            let prefix_trie = KeyPrefixTrie::build(&self.entries, geom);
             Arc::new(LayoutKeys {
                 geometry: Arc::clone(geom),
                 by_spelling,
                 masks,
                 spellings,
+                prefix_trie,
             })
         } else {
             let spellings: Vec<Vec<String>> = self
@@ -1411,11 +1838,13 @@ impl TapWordSuggester {
                 .iter()
                 .map(|b| b.iter().map(|&idx| self.entries[idx].lower.clone()).collect())
                 .collect();
+            let prefix_trie = KeyPrefixTrie::build(&self.entries, geom);
             Arc::new(LayoutKeys {
                 geometry: Arc::clone(geom),
                 masks: self.masks.clone(),
                 by_spelling: HashMap::new(),
                 spellings,
+                prefix_trie,
             })
         };
         st.layout_keys_cache = Some(Arc::clone(&built));
@@ -1825,6 +2254,9 @@ impl TapWordSuggester {
         geom: &Arc<KeyGeometry>,
         overlay: &UserOverlay,
     ) -> bool {
+        if question.literal {
+            return true;
+        }
         let touched = question.touched();
         let lower = letters_of(&touched);
         let typed = TypedLetters::of(&touched, &question.presses, Arc::clone(geom), question.letters_follow);
@@ -1846,7 +2278,7 @@ impl TapWordSuggester {
         may_change_earlier: bool,
     ) -> Option<String> {
         let word = &question.word;
-        if !question.may_change || question.presses.is_empty() {
+        if question.literal || !question.may_change || question.presses.is_empty() {
             return None;
         }
         let wchars: Vec<char> = word.chars().collect();
@@ -2070,6 +2502,9 @@ impl TapWordSuggester {
                 v.letters = around(&v.letters);
                 v.other = v.other.as_deref().map(around);
             }
+            if !suffix.is_empty() {
+                inner.continuation = None;
+            }
             return inner;
         }
 
@@ -2183,7 +2618,7 @@ impl TapWordSuggester {
                 .collect()
         };
 
-        let certain = |word: Option<TapSuggestion>| -> WordDecisionOutput {
+        let certain_with = |word: Option<TapSuggestion>, continuation: Option<ContinuationAdvice>| -> WordDecisionOutput {
             let words: Vec<TapSuggestion> = word.into_iter().collect();
             let row = if include_row {
                 let mut r: Vec<TapSuggestion> =
@@ -2199,13 +2634,14 @@ impl TapWordSuggester {
                 verdict: None,
                 row,
                 readings: None,
+                continuation,
             }
         };
 
         let lower = letters_of(&raw_word);
         let letter_count = raw_word.chars().filter(|c| c.is_alphabetic()).count();
         if letter_count == 0 {
-            return certain(None);
+            return certain_with(None, None);
         }
 
         let is_all_caps =
@@ -2218,7 +2654,19 @@ impl TapWordSuggester {
         );
         let undecided = Self::is_undecided_inner(&lower, &typed);
 
-        let literal = typed.literal(&raw_word);
+        let literal = question.literal || typed.literal(&raw_word);
+        let continuation = if include_row
+            && !literal
+            && !question.is_letter_here
+            && lower.len() >= 4
+            && lower.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            Some(self.compute_continuation(&lower, &typed, &cal.geometry, &overlay, &model))
+        } else {
+            None
+        };
+        let certain = |word: Option<TapSuggestion>| certain_with(word, continuation.clone());
+
         if !was_read && question.expands_shorthands && !is_meant && !literal {
             if let Some(sh) = question
                 .forms
@@ -2558,12 +3006,12 @@ impl TapWordSuggester {
             );
         }
 
-        // 6. Missing spacebar & multi-word chains
+        // 6. Missing spacebar, variable-length noisy splits, unfinished-tail splits & multi-word chains
         let mut unfinished_chains: Vec<(String, f32)> = Vec::new();
         // The fitted rule needs evidence of exact pairs, including a press for Space.
-        // Noisy merged readings are offered only after the decision.
+        // Noisy merged, variable-length, and unfinished-tail readings are offered only as manual chips.
         let mut split_chips = Vec::new();
-        if !is_known_word && is_ascii_letters && lower.len() >= 4 {
+        if !literal && !is_known_word && is_ascii_letters && lower.len() >= 4 {
             let merged = cal.geometry.has_merged_keys;
             self.add_space_splits(&raw_word, &lower, tap_points, tap_dist_sq, &ctx, &mut |d, k, s, exact_pair| {
                 if !merged || exact_pair {
@@ -2572,6 +3020,11 @@ impl TapWordSuggester {
                     split_chips.push((d, s));
                 }
             });
+            if lower.len() >= 6 && include_row {
+                self.add_varlen_and_tail_splits(&raw_word, &lower, &typed, &ctx, &mut |d, s| {
+                    split_chips.push((d, s));
+                });
+            }
             if lower.len() >= 6 && (include_row || !merged) {
                 unfinished_chains = self.add_multi_word_chain_splits(
                     &raw_word, &lower, tap_points, &ctx,
@@ -3350,6 +3803,7 @@ impl TapWordSuggester {
             verdict,
             row,
             readings: None,
+            continuation,
         }
     }
 
@@ -4696,6 +5150,262 @@ impl TapWordSuggester {
         }
     }
 
+    /// Computes exact prefix continuation count and 1-edit-protected next-key bitmasks from the
+    /// shared physical-key prefix trie plus active personal/custom/contact words.
+    fn compute_continuation(
+        &self,
+        lower: &str,
+        typed: &TypedLetters,
+        geom: &Arc<KeyGeometry>,
+        overlay: &UserOverlay,
+        model: &PersonalTypingModel,
+    ) -> ContinuationAdvice {
+        let layout = self.layout_keys_for(geom);
+        let trie = &layout.prefix_trie;
+        let all = trie.all_letter_keys;
+        let l = lower.len();
+        let prefix_keys: Vec<u8> = lower.bytes().map(|b| geom.key_index_of(b) as u8).collect();
+
+        let mut seen_exact: HashSet<&str> = HashSet::with_capacity(8);
+        let mut exact_keys = 0u32;
+
+        if let Some(node) = trie.walk_keys(&prefix_keys) {
+            let mut base_hits: Vec<(u32, u8)> = Vec::with_capacity(6);
+            trie.collect_longer_terms(node, &self.entries, 6, &mut base_hits, &|entry| {
+                !overlay.ignored_lower.contains(&entry.lower)
+                    && (!typed.has_chosen || typed.reads(&entry.lower, lower, 0))
+            });
+            for (ti, next_key) in base_hits {
+                let w = self.entries[ti as usize].lower.as_str();
+                if seen_exact.insert(w) {
+                    exact_keys |= 1u32 << next_key;
+                    if seen_exact.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        if seen_exact.len() < 6 {
+            let personal_iter = overlay
+                .custom_lower_to_display
+                .keys()
+                .chain(model.learned_words.iter())
+                .chain(overlay.contact_lower_to_display.keys());
+            for w in personal_iter {
+                if w.len() <= l
+                    || overlay.ignored_lower.contains(w)
+                    || !w.bytes().all(|b| b.is_ascii_lowercase())
+                {
+                    continue;
+                }
+                if typed.reads(w, lower, 0) && seen_exact.insert(w.as_str()) {
+                    exact_keys |= 1u32 << geom.key_index_of(w.as_bytes()[l]);
+                    if seen_exact.len() >= 6 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let exact_longer_count = seen_exact.len() as u32;
+        if exact_longer_count == 0 || exact_longer_count >= 6 {
+            return ContinuationAdvice {
+                exact_longer_count,
+                exact_keys,
+                possible_keys: all,
+                all_letter_keys: all,
+            };
+        }
+
+        let mut possible_keys = exact_keys;
+        trie.protect_one_edit_next_keys(&prefix_keys, &typed.chosen, &mut possible_keys);
+
+        if possible_keys != all {
+            let personal_iter = overlay
+                .custom_lower_to_display
+                .keys()
+                .chain(model.learned_words.iter())
+                .chain(overlay.contact_lower_to_display.keys());
+            for w in personal_iter {
+                if w.len() < l
+                    || overlay.ignored_lower.contains(w)
+                    || !w.bytes().all(|b| b.is_ascii_lowercase())
+                {
+                    continue;
+                }
+                let wb = w.as_bytes();
+                for pl in (l.saturating_sub(1))..=(l + 1) {
+                    if w.len() > pl && osa_distance_max2_with_keys(&w[..pl], lower, Some(geom)) <= 1 {
+                        possible_keys |= 1u32 << geom.key_index_of(wb[pl]);
+                        if possible_keys == all {
+                            break;
+                        }
+                    }
+                }
+                if possible_keys == all {
+                    break;
+                }
+            }
+        }
+
+        ContinuationAdvice {
+            exact_longer_count,
+            exact_keys,
+            possible_keys,
+            all_letter_keys: all,
+        }
+    }
+
+    /// Manual-only recovery for long unknown runs (`len >= 6`):
+    /// 1) 2-word splits where one half matches exact physical keys and the other has 1 missing/extra letter (OSA == 1).
+    /// 2) Unfinished-tail splits where `0..i` is an exact word and `i..n` is a strict prefix of a real longer word.
+    fn add_varlen_and_tail_splits<P>(
+        &self,
+        raw_word: &str,
+        lower: &str,
+        typed: &TypedLetters,
+        ctx: &ScoreCtx<'_>,
+        push_chip: &mut P,
+    ) where
+        P: FnMut(String, f32),
+    {
+        let n = lower.len();
+        if n < 6 {
+            return;
+        }
+        let geom = &ctx.cal.geometry;
+        let layout = self.layout_keys_for(geom);
+        let trie = &layout.prefix_trie;
+
+        let exact_slice = |slice: &str, from: usize, max_rank: i32| -> Vec<usize> {
+            let mut out = Vec::new();
+            if geom.has_merged_keys {
+                if let Some(bucket) = layout.by_spelling.get(&layout.spell(slice)) {
+                    for &idx in bucket {
+                        let e = &self.entries[idx];
+                        if e.rank > max_rank {
+                            break;
+                        }
+                        if e.is_no_suggest || e.exact_only {
+                            continue;
+                        }
+                        if typed.has_chosen {
+                            let wb = e.lower.as_bytes();
+                            let sb = slice.as_bytes();
+                            if (0..slice.len()).any(|k| typed.chosen[from + k] && wb[k] != sb[k]) {
+                                continue;
+                            }
+                        }
+                        out.push(idx);
+                        if out.len() >= 2 {
+                            break;
+                        }
+                    }
+                }
+            } else if let Some(&idx) = self.entry_by_lower.get(slice) {
+                let e = &self.entries[idx];
+                if !e.is_no_suggest && !e.exact_only && e.rank <= max_rank {
+                    out.push(idx);
+                }
+            }
+            out
+        };
+
+        for i in 2..=(n - 2) {
+            let left_exact = exact_slice(&lower[..i], 0, 6_000);
+            let right_exact = exact_slice(&lower[i..], i, 6_000);
+
+            // 1a. Exact left + variable-length OSA==1 right (len >= 4)
+            if !left_exact.is_empty() && n - i >= 4 {
+                let r_var = trie.varlen_osa1_matches(
+                    &lower[i..],
+                    &typed.chosen[i..],
+                    &self.entries,
+                    geom,
+                    4_000,
+                    2,
+                );
+                for &l_idx in &left_exact {
+                    let left = &self.entries[l_idx];
+                    for &(r_idx, r_edit) in &r_var {
+                        let right = &self.entries[r_idx];
+                        let phrase = format!(
+                            "{} {}",
+                            self.split_display(left, ctx),
+                            self.split_display(right, ctx)
+                        );
+                        let sc = 4.6 + r_edit + self.pair_phrase_score(left, right, ctx);
+                        push_chip(style_candidate(raw_word, &phrase), sc);
+                    }
+                }
+            }
+
+            // 1b. Variable-length OSA==1 left (len >= 4) + exact right
+            if !right_exact.is_empty() && i >= 4 {
+                let l_var = trie.varlen_osa1_matches(
+                    &lower[..i],
+                    &typed.chosen[..i],
+                    &self.entries,
+                    geom,
+                    4_000,
+                    2,
+                );
+                for &(l_idx, l_edit) in &l_var {
+                    let left = &self.entries[l_idx];
+                    for &r_idx in &right_exact {
+                        let right = &self.entries[r_idx];
+                        let phrase = format!(
+                            "{} {}",
+                            self.split_display(left, ctx),
+                            self.split_display(right, ctx)
+                        );
+                        let sc = 4.6 + l_edit + self.pair_phrase_score(left, right, ctx);
+                        push_chip(style_candidate(raw_word, &phrase), sc);
+                    }
+                }
+            }
+
+            // 2. Exact left + unfinished tail prefix (`len >= 2`) with real longer completion
+            if !left_exact.is_empty() && n - i >= 2 {
+                let tail = &lower[i..];
+                let tail_keys: Vec<u8> = tail.bytes().map(|b| geom.key_index_of(b) as u8).collect();
+                if let Some(u) = trie.walk_keys(&tail_keys) {
+                    let nd = &trie.nodes[u as usize];
+                    if nd.longer_count > 0 {
+                        for &r_u32 in &nd.best_longer {
+                            if r_u32 == u32::MAX {
+                                break;
+                            }
+                            let right = &self.entries[r_u32 as usize];
+                            if right.rank > 6_000 {
+                                continue;
+                            }
+                            if typed.has_chosen {
+                                let wb = right.lower.as_bytes();
+                                let tb = tail.as_bytes();
+                                if (0..tail.len()).any(|k| typed.chosen[i + k] && wb[k] != tb[k]) {
+                                    continue;
+                                }
+                            }
+                            let extra_len = right.lower.len().saturating_sub(tail.len()).min(6) as f32;
+                            for &l_idx in &left_exact {
+                                let left = &self.entries[l_idx];
+                                let phrase = format!(
+                                    "{} {}",
+                                    self.split_display(left, ctx),
+                                    self.split_display(right, ctx)
+                                );
+                                let sc = 4.5 + 0.35 * extra_len + self.pair_phrase_score(left, right, ctx);
+                                push_chip(style_candidate(raw_word, &phrase), sc);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn collect_prefix_matches<P>(
         &self,
@@ -5491,6 +6201,7 @@ mod tests {
             kept: false,
             automatic_capitals: false,
             expands_shorthands: true,
+            literal: false,
             profile: "standard".to_string(),
             forms: Arc::new(PersonalFormIndex::default()),
         };
@@ -5537,7 +6248,7 @@ mod tests {
                 chosen: true, typed: true, ..TapPress::simple(ch, None)
             }).collect(),
             may_change: true, letters_follow: false, kept: false,
-            automatic_capitals: false, expands_shorthands: true,
+            automatic_capitals: false, expands_shorthands: true, literal: false,
             profile: "standard".into(), forms: Arc::new(PersonalFormIndex::default()),
         };
         for merged in [false, true] {
@@ -5568,5 +6279,94 @@ mod tests {
         assert!(extract_active_word("mañ", "ana", &PersonalFormIndex::default()).is_none());
         let cjk = extract_active_word("中文hello", "", &PersonalFormIndex::default()).unwrap();
         assert_eq!(cjk.word, "hello");
+    }
+
+    #[test]
+    fn literal_flag_continuation_advice_and_varlen_tail_splits() {
+        let s = TapWordSuggester::from_assets(
+            "the\nmap\nthem\ngame\nplayer\nplay\nplaying\nplanet\nplant\nhello\nworld\n",
+            "",
+            LexiconFilter::Unfiltered,
+            MeantWordRule::parse(SAMPLE_RULE_JSON).unwrap(),
+            "",
+            "",
+            "u you never\n",
+        )
+        .unwrap();
+        let groups = ["qwer", "t", "yuh", "okp", "aczx", "s", "dfb", "ijgv", "n", "ml"];
+        let mut g = KeyGeometry::qwerty_classic();
+        g.has_merged_keys = true;
+        for group in groups {
+            for c in group.bytes() {
+                let i = (c - b'a') as usize;
+                g.key_of[i] = group.as_bytes()[0] - b'a';
+                g.merged_groups[i] = group.into();
+                g.tap_letters[i] = group.as_bytes()[0];
+            }
+        }
+        s.update_layout_geometry(Arc::new(g.clone()), None);
+
+        // 1. Token-level literal flag protects an arbitrary string from read() and decide() auto-changes and suppresses continuation.
+        let mut lit_q = WordQuestion {
+            word: "teh".into(),
+            previous: String::new(),
+            is_letter_here: false,
+            presses: "teh".chars().map(|ch| TapPress::simple(ch, None)).collect(),
+            may_change: true,
+            letters_follow: true,
+            kept: false,
+            automatic_capitals: false,
+            expands_shorthands: true,
+            literal: true,
+            profile: "standard".into(),
+            forms: Arc::new(PersonalFormIndex::default()),
+        };
+        assert!(s.read(&lit_q, &KeptWords::default(), true).is_none());
+        let lit_dec = s.decide(&lit_q, &HashSet::new(), ROW_WORDS, true, false);
+        assert!(lit_dec.verdict.is_none());
+        assert!(!lit_dec.candidates.iter().any(|c| c.auto_commit));
+        assert!(lit_dec.continuation.is_none());
+
+        // 2. ContinuationAdvice at >= 4 letters ("play" -> "player", "playing" => exact 2, protects 1-edit keys too).
+        lit_q.literal = false;
+        lit_q.word = "play".into();
+        lit_q.presses = "play".chars().map(|ch| TapPress { chosen: true, typed: true, ..TapPress::simple(ch, None) }).collect();
+        let cont_dec = s.decide(&lit_q, &HashSet::new(), ROW_WORDS, true, false);
+        // All chosen -> literal true -> continuation None
+        assert!(cont_dec.continuation.is_none());
+
+        lit_q.presses = "omay".chars().map(|ch| TapPress::simple(ch, None)).collect();
+        lit_q.word = "omay".into();
+        let cont_merged = s.decide(&lit_q, &HashSet::new(), ROW_WORDS, true, false);
+        let c = cont_merged.continuation.expect("expected continuation at len 4");
+        assert_eq!(c.exact_longer_count, 2); // player, playing
+        let bit_e = 1u32 << g.key_index_of(b'e');
+        let bit_i = 1u32 << g.key_index_of(b'i');
+        assert_ne!(c.exact_keys & bit_e, 0);
+        assert_ne!(c.exact_keys & bit_i, 0);
+        assert_eq!(c.possible_keys & c.exact_keys, c.exact_keys);
+
+        // 3. Variable-length OSA==1 split ("iamqomayqqq" = game + playerr; "iamqomaqq" = game + plaer) -> manual chip "game player".
+        lit_q.presses.clear();
+        for noisy in ["iamqomayqqq", "iamqomaqq", "iamqoma"] {
+            lit_q.word = noisy.into();
+            let dec = s.decide(&lit_q, &HashSet::new(), ROW_WORDS, true, false);
+            assert!(
+                dec.row.as_ref().unwrap().iter().any(|cand| cand.word == "game player" && !cand.auto_commit),
+                "expected manual chip 'game player' for {noisy}, got {:?}",
+                dec.row
+            );
+            // Boundary-only decide must NOT auto-commit variable-length or unfinished-tail chips.
+            let bnd = s.decide(&lit_q, &HashSet::new(), ROW_WORDS, false, false);
+            assert!(!bnd.candidates.iter().any(|cand| cand.word == "game player" && cand.auto_commit));
+        }
+
+        // 4. Classic "themap" prefers complete "the map" ahead of unfinished "them ..."
+        s.update_layout_geometry(Arc::new(KeyGeometry::qwerty_classic()), None);
+        lit_q.word = "themap".into();
+        let themap = s.decide(&lit_q, &HashSet::new(), ROW_WORDS, true, false);
+        let row = themap.row.unwrap();
+        let pos_the_map = row.iter().position(|c| c.word == "the map").expect("expected 'the map'");
+        assert_eq!(pos_the_map, 0);
     }
 }
